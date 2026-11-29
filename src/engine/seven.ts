@@ -70,7 +70,8 @@ export const levelScale = (skill: string, xpLevel: number, playLevel: number, ac
 	let scale = lowLevelBoost(xpLevel) / lowLevelBoost(playLevel);
 	if (accuracy !== undefined) {
 		const at = scoreFactor(skill, xpLevel, accuracy);
-		if (at > 0.01) scale *= at / scoreFactor(skill, playLevel, accuracy);
+		const play = scoreFactor(skill, playLevel, accuracy);
+		if (at > 0.01 && play > 0.01) scale *= at / play;
 	}
 	return scale;
 };
