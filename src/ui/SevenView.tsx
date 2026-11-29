@@ -840,8 +840,15 @@ export default function SevenView({ character, version, onClose }: { character?:
 						</button>
 					</div>
 					<p className="hint seven-saved">
-						Fitted from {sigmaFit.riceSamples + sigmaFit.lnSamples} zero-strain plays:{' '}
-						<b>σ = {sigmaFit.sigmaRice.toFixed(1)} ms</b> (rice: {sigmaFit.riceSamples}, LN: {sigmaFit.sigmaLn.toFixed(1)} ms / {sigmaFit.lnSamples}) ·
+						<Tip text={[
+							...(sigmaFit.riceUsed.length ? ['Rice plays used:', ...sigmaFit.riceUsed.map(s => `  ${byId.get(s.beatmapId)?.title ?? s.beatmapId} x${s.rate}${s.hr ? ' +HR' : ''} · ${(s.acc * 100).toFixed(2)}% (OD ${s.od.toFixed(1)}) → ${s.value.toFixed(1)} ms`)] : ['Rice: no zero-strain plays yet (default 14.0 ms)']),
+							...(sigmaFit.lnUsed.length ? ['LN plays used:', ...sigmaFit.lnUsed.map(s => `  ${byId.get(s.beatmapId)?.title ?? s.beatmapId} x${s.rate}${s.hr ? ' +HR' : ''} · ${(s.acc * 100).toFixed(2)}% (OD ${s.od.toFixed(1)}) → ${s.value.toFixed(1)} ms`)] : []),
+						].join('\n')}>
+							<span style={{ textDecoration: 'underline dotted', cursor: 'help' }}>
+								Fitted from {sigmaFit.riceSamples + sigmaFit.lnSamples} recent zero-strain plays:{' '}
+								<b>σ = {sigmaFit.sigmaRice.toFixed(1)} ms</b> (rice: {sigmaFit.riceSamples}, LN: {sigmaFit.sigmaLn.toFixed(1)} ms / {sigmaFit.lnSamples})
+							</span>
+						</Tip> ·
 						{' '}Lv {effectiveAccLevel} <b>0× floor {(70 + Math.min(1, Math.max(0, effectiveAccLevel / 75)) * 29.5).toFixed(2)}%</b>
 						{bestPureAcc && (
 							<>

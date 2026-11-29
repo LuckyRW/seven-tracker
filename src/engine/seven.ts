@@ -1150,11 +1150,23 @@ const weightedMedian = (samples: { value: number; at: number }[], maxCount = 2, 
 	return weighted[weighted.length - 1]?.value;
 };
 
+export type AccSigmaSample = {
+	beatmapId: number;
+	rate: number;
+	acc: number;
+	od: number;
+	hr: boolean;
+	value: number;
+	at: number;
+};
+
 export type AccSigmaFit = {
 	sigmaRice: number;
 	sigmaLn: number;
 	riceSamples: number;
 	lnSamples: number;
+	riceUsed: AccSigmaSample[];
+	lnUsed: AccSigmaSample[];
 };
 
 /**
@@ -1165,8 +1177,8 @@ export const fitAccSigma = (
 	attempts: readonly Attempt[],
 	infoOf: (beatmapId: number) => { od: number; lnRatio: number } | undefined,
 ): AccSigmaFit => {
-	const rice: { value: number; at: number }[] = [];
-	const ln: { value: number; at: number }[] = [];
+	const rice: AccSigmaSample[] = [];
+	const ln: AccSigmaSample[] = [];
 	for (const a of attempts) {
 		if (a.failed || a.accuracy === undefined || a.accuracy <= 0.5) continue;
 		const tot = totalOf(a.gains);
@@ -1176,13 +1188,15 @@ export const fitAccSigma = (
 		if (!info) continue;
 		const hr = parseMods(a.mods).includes('HR');
 		const s = invertSigma(a.accuracy, info.od, hr);
-		const sample = { value: s, at: a.startedAt };
+		const sample: AccSigmaSample = { beatmapId: a.beatmapId, rate: a.rate, acc: a.accuracy, od: info.od, hr, value: s, at: a.startedAt };
 		if (info.lnRatio >= 0.3) ln.push(sample);
 		else rice.push(sample);
 	}
+	const riceUsed = [...rice].sort((a, b) => b.at - a.at).slice(0, 2);
+	const lnUsed = [...ln].sort((a, b) => b.at - a.at).slice(0, 2);
 	const sigmaRice = weightedMedian(rice) ?? weightedMedian(ln) ?? 14;
 	const sigmaLn = weightedMedian(ln) ?? sigmaRice;
-	return { sigmaRice, sigmaLn, riceSamples: Math.min(2, rice.length), lnSamples: Math.min(2, ln.length) };
+	return { sigmaRice, sigmaLn, riceSamples: riceUsed.length, lnSamples: lnUsed.length, riceUsed, lnUsed };
 };
 
 /**

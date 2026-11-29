@@ -89,12 +89,12 @@ export function Tip({ text, children, className }: { text?: string; children: Re
 	return (
 		<span
 			className={className}
-			onMouseEnter={e => { const r = e.currentTarget.getBoundingClientRect(); setAt({ x: r.right, y: r.bottom }); }}
+			onMouseEnter={e => { const r = e.currentTarget.getBoundingClientRect(); setAt({ x: r.left, y: r.bottom }); }}
 			onMouseLeave={() => setAt(undefined)}
 		>
 			{children}
 			{text && at && (
-				<span className="tip" role="tooltip" style={{ left: Math.max(8, Math.min(at.x, window.innerWidth - 8)), top: Math.min(at.y + 6, window.innerHeight - 160) }}>
+				<span className="tip" role="tooltip" style={{ left: Math.max(8, Math.min(at.x, window.innerWidth - 280)), top: Math.min(at.y + 4, window.innerHeight - 160) }}>
 					{text}
 				</span>
 			)}
