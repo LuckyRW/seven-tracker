@@ -14,11 +14,11 @@ import {
 	type Attempt, type Progress7k,
 	importScores, readChecked, clearChecked,
 	geneSaves, saveGenes, genesCounted, setGenesCounted, SKILLS_7K,
-	accFarmScore,
+	accFarmScore, fitAccSigma,
 } from '../engine/seven.js';
 import { formatTime, formatXp, NumberField, skillBreakdown, skillLabel, Tip } from './parts.js';
 
-type Map7k = { beatmapId: number; title: string; artist: string; version: string; difficulty: number; lengthSec: number; notes: number };
+type Map7k = { beatmapId: number; setId: number; title: string; artist: string; version: string; difficulty: number; lengthSec: number; notes: number; lnRatio: number; od: number };
 
 /** A map tested at a rate: its last pass, worth so much base XP a second. */
 type Measured = {
@@ -122,10 +122,17 @@ export default function SevenView({ character, version, onClose }: { character?:
 	useEffect(() => {
 		void beatmapStore.difficulties().then(list => setMaps(list
 			.filter(({ version: v }) => v.mode === 3 && v.keys === 7)
-			.map(({ set, version: v }) => ({
-				beatmapId: v.id, title: set.title, artist: set.artist, version: v.version, difficulty: v.difficulty, lengthSec: v.total_length / 1000,
-				notes: (v.objects ?? 0) + (v.ln ?? 0),
-			}))))
+			.map(({ set, version: v }) => {
+				const objects = v.objects ?? 0;
+				const ln = v.ln ?? 0;
+				const odRaw = Number(v.od ?? v.overall_difficulty);
+				return {
+					beatmapId: v.id, setId: set.id, title: set.title, artist: set.artist, version: v.version, difficulty: v.difficulty, lengthSec: v.total_length / 1000,
+					notes: objects + ln,
+					lnRatio: objects > 0 ? ln / objects : 0,
+					od: Number.isFinite(odRaw) && odRaw > 0 ? odRaw : 8,
+				};
+			})))
 			.catch(() => setMaps([]));
 	}, []);
 	useEffect(() => {
@@ -396,16 +403,25 @@ export default function SevenView({ character, version, onClose }: { character?:
 		}
 	};
 
-	const [accMaxStars, setAccMaxStars] = useState(3.5);
+	const [accMaxStars, setAccMaxStars] = useState(1.8);
 	const [accLevel, setAccLevel] = useState<number>();
 	const [accQuery, setAccQuery] = useState('');
 	const [accCount, setAccCount] = useState(25);
 	const effectiveAccLevel = accLevel ?? progress?.xpLevels?.accuracy ?? 69;
 
+	const sigmaFit = useMemo(
+		() => fitAccSigma(attempts, id => byId.get(id)),
+		[attempts, byId],
+	);
+
 	const accRows = useMemo(() => {
 		if (tab !== 'acc' || !maps.length) return [];
 		const q = accQuery.trim().toLowerCase();
-		const out: { map: Map7k; rate: number; effStars: number; playedSec: number; lenMult: number; noteMult: number; perSec: number }[] = [];
+		const out: {
+			map: Map7k; rate: number; effStars: number;
+			playedSec: number; lenMult: number; noteMult: number; scoreMult: number;
+			estNomodAcc: number; estHrAcc: number; perSec: number;
+		}[] = [];
 		for (const map of maps) {
 			if (map.notes <= 0 || map.lengthSec <= 0) continue;
 			if (q && !`${map.artist} ${map.title} ${map.version}`.toLowerCase().includes(q)) continue;
@@ -413,14 +429,16 @@ export default function SevenView({ character, version, onClose }: { character?:
 			for (const rate of rates) {
 				const effStars = map.difficulty * rate;
 				if (effStars > accMaxStars) continue;
-				const s = accFarmScore(map.lengthSec, map.notes, rate, effectiveAccLevel);
+				const s = accFarmScore(map.lengthSec, map.notes, rate, effectiveAccLevel, {
+					od: map.od, lnRatio: map.lnRatio, sigmaRice: sigmaFit.sigmaRice, sigmaLn: sigmaFit.sigmaLn, hr: true,
+				});
 				if (s.perSec <= 0) continue;
 				if (!best || s.perSec > best.perSec) best = { map, rate, effStars, ...s };
 			}
 			if (best) out.push(best);
 		}
 		return out.sort((a, b) => b.perSec - a.perSec);
-	}, [tab, maps, rates, accMaxStars, effectiveAccLevel, accQuery]);
+	}, [tab, maps, rates, accMaxStars, effectiveAccLevel, accQuery, sigmaFit]);
 
 	const saveAccPlaylist = async () => {
 		const top = accRows.slice(0, Math.max(1, Math.min(200, accCount)));
@@ -769,12 +787,14 @@ export default function SevenView({ character, version, onClose }: { character?:
 						</button>
 					</div>
 					<p className="hint seven-saved">
-						Heuristic from <code>factorXP</code> (zero non-Acc strain): <b>Len×</b> = 3.0× at 5:00, <b>Note×</b> = 1.0× at {Math.round(800 + Math.min(1, Math.max(0, (effectiveAccLevel - 20) / 80)) * 1000).toLocaleString()} notes (Lv {effectiveAccLevel}).
-						{' '}At Lv {effectiveAccLevel}: <b>0× floor {(70 + Math.min(1, Math.max(0, effectiveAccLevel / 75)) * 29.5).toFixed(2)}%</b> · aim for <b>≥ {(100 - (100 - (70 + Math.min(1, Math.max(0, effectiveAccLevel / 75)) * 29.5)) * 0.2).toFixed(2)}%</b> nomod (~{(99 - (100 - (70 + Math.min(1, Math.max(0, effectiveAccLevel / 75)) * 29.5)) * 0.2).toFixed(1)}% with +HR).
+						Fitted from {sigmaFit.riceSamples + sigmaFit.lnSamples} zero-strain plays:{' '}
+						<b>σ = {sigmaFit.sigmaRice.toFixed(1)} ms</b> (rice: {sigmaFit.riceSamples}, LN: {sigmaFit.sigmaLn.toFixed(1)} ms / {sigmaFit.lnSamples}) ·
+						{' '}Lv {effectiveAccLevel} <b>0× floor {(70 + Math.min(1, Math.max(0, effectiveAccLevel / 75)) * 29.5).toFixed(2)}%</b> ·
+						{' '}ranked by predicted <b>+HR Acc Base XP/s</b>.
 					</p>
 					<div className="rows">
 						<div className="row seven-acc head">
-							<span className="num">#</span><span>Map</span><span>Rate</span><span className="num">Len</span><span className="num">Eff ★</span><span className="num">Notes</span><span className="num">Len×</span><span className="num">Note×</span><span className="num">Score/s</span>
+							<span className="num">#</span><span>Map</span><span>Rate</span><span className="num">Len</span><span className="num">Eff ★</span><span className="num">OD</span><span className="num">Est Acc</span><span className="num">HR Acc</span><span className="num">Est XP/s</span>
 						</div>
 						{accRows.slice(0, 100).map((r, i) => {
 							const seen = byKey.get(`${r.map.beatmapId}@${r.rate}`);
@@ -787,12 +807,14 @@ export default function SevenView({ character, version, onClose }: { character?:
 									<span className="chips"><span className="chip">x{r.rate}</span></span>
 									<span className="num">{formatTime(r.playedSec)}</span>
 									<span className="num muted">{r.effStars.toFixed(2)}★</span>
-									<span className="num">{r.map.notes.toLocaleString()}</span>
-									<span className="num">{r.lenMult.toFixed(2)}×</span>
-									<span className="num">{(r.noteMult * 100).toFixed(0)}%</span>
-									<Tip className="num strong" text={seen ? `Measured: ${formatXp(accXps ?? 0)} Acc base XP/s (${accShare ?? 0}% of total)\nHeuristic: ${r.perSec.toFixed(2)}` : `Heuristic: ${r.perSec.toFixed(2)} (not played at x${r.rate} yet)`}>
+									<span className="num muted">{r.map.od.toFixed(1)}</span>
+									<Tip className="num" text={`Nomod xpScore acc: ${(r.estNomodAcc * 100).toFixed(2)}%\nScore mult: ${r.scoreMult.toFixed(2)}× · Len×: ${r.lenMult.toFixed(2)}× · Note×: ${(r.noteMult * 100).toFixed(0)}%`}>
+										{(r.estNomodAcc * 100).toFixed(2)}%
+									</Tip>
+									<span className="num muted">{(r.estHrAcc * 100).toFixed(2)}%</span>
+									<Tip className="num strong" text={seen ? `Measured: ${formatXp(accXps ?? 0)} Acc base XP/s (${accShare ?? 0}% of total)\nPredicted (+HR): ${r.perSec.toFixed(2)} base XP/s` : `Predicted (+HR): ${r.perSec.toFixed(2)} base XP/s (not played at x${r.rate} yet)`}>
 										<span style={{ color: accShare !== undefined ? (accShare >= 80 ? '#4ade80' : '#fbbf24') : undefined }}>
-											{accXps !== undefined ? formatXp(accXps) : r.perSec.toFixed(2)}
+											{accXps !== undefined ? formatXp(accXps) : r.perSec.toFixed(1)}
 										</span>
 									</Tip>
 								</div>

@@ -1103,17 +1103,105 @@ export const accNotesFactor = (level: number, notes: number): number => {
 /** `mapXP`: non-linear boost over raw XP in [0, 1000]. */
 export const accMapXp = (raw: number): number => raw + XP_CB(norm(raw, [0, 1000])) * raw;
 
+/** Error function approximation (Abramowitz & Stegun 7.1.26, max error 1.5e-7). */
+const erf = (x: number): number => {
+	const sign = x < 0 ? -1 : 1;
+	const ax = Math.abs(x);
+	const t = 1 / (1 + 0.3275911 * ax);
+	const y = 1 - (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t) * Math.exp(-ax * ax);
+	return sign * y;
+};
+
+/** Expected osu!mania accuracy (0..1) for a Gaussian hit cloud N(0, sigmaMs^2) at `od` (and optional HR). */
+export const expectedManiaAcc = (sigmaMs: number, od: number, hr = false): number => {
+	if (!(sigmaMs > 0)) return 1;
+	const scale = hr ? 1 / 1.4 : 1;
+	const d = Math.SQRT2 * sigmaMs;
+	const p300 = erf(Math.max(1, (64 - 3 * od) * scale) / d);
+	const p200 = erf(Math.max(1, (97 - 3 * od) * scale) / d);
+	const p100 = erf(Math.max(1, (127 - 3 * od) * scale) / d);
+	const p50 = erf(Math.max(1, (151 - 3 * od) * scale) / d);
+	return p300 + (2 / 3) * (p200 - p300) + (1 / 3) * (p100 - p200) + (1 / 6) * (p50 - p100);
+};
+
+/** Invert `expectedManiaAcc` to find the empirical hit-error sigma (ms) that produces `acc` at `od`. */
+export const invertSigma = (acc: number, od: number, hr = false): number => {
+	if (acc >= 0.99995) return 5;
+	if (acc <= 0.1) return 120;
+	let lo = 1, hi = 120;
+	for (let i = 0; i < 28; i++) {
+		const mid = (lo + hi) / 2;
+		if (expectedManiaAcc(mid, od, hr) > acc) lo = mid;
+		else hi = mid;
+	}
+	return (lo + hi) / 2;
+};
+
+const median = (xs: number[]): number | undefined => {
+	if (!xs.length) return undefined;
+	const s = [...xs].sort((a, b) => a - b);
+	const m = s.length >> 1;
+	return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+
+export type AccSigmaFit = {
+	sigmaRice: number;
+	sigmaLn: number;
+	riceSamples: number;
+	lnSamples: number;
+};
+
 /**
- * Closed-form Accuracy farm score for a `(map, rate)` assuming zero non-Accuracy strain (`pureness = 1`).
- * Ranks maps by `mapXP(lenFactor * notesFactor * 1000) / (playedSec + delaySec)`.
+ * Fit empirical hit-error sigma (ms) for rice and LN from recorded zero-strain 7K plays
+ * (plays where Accuracy earned >= 80% of total XP).
  */
-export const accFarmScore = (lengthSec: number, notes: number, rate: number, level: number, delaySec = 30) => {
+export const fitAccSigma = (
+	attempts: readonly Attempt[],
+	infoOf: (beatmapId: number) => { od: number; lnRatio: number } | undefined,
+): AccSigmaFit => {
+	const rice: number[] = [];
+	const ln: number[] = [];
+	for (const a of attempts) {
+		if (a.failed || a.accuracy === undefined || a.accuracy <= 0.5) continue;
+		const tot = totalOf(a.gains);
+		const accXp = a.gains.accuracy ?? 0;
+		if (tot <= 0 || accXp / tot < 0.8) continue;
+		const info = infoOf(a.beatmapId);
+		if (!info) continue;
+		const hr = parseMods(a.mods).includes('HR');
+		const s = invertSigma(a.accuracy, info.od, hr);
+		if (info.lnRatio >= 0.3) ln.push(s);
+		else rice.push(s);
+	}
+	const sigmaRice = median(rice) ?? median(ln) ?? 14;
+	const sigmaLn = median(ln) ?? sigmaRice;
+	return { sigmaRice, sigmaLn, riceSamples: rice.length, lnSamples: ln.length };
+};
+
+/**
+ * Closed-form Accuracy farm prediction for a `(map, rate)` assuming zero non-Accuracy strain (`pureness = 1`).
+ * Uses fitted `sigmaRice`/`sigmaLn` + `od` to predict nomod `xpScore` acc, `+HR` displayed acc, and Est. Acc XP/s.
+ */
+export const accFarmScore = (
+	lengthSec: number,
+	notes: number,
+	rate: number,
+	level: number,
+	opts: { od?: number; lnRatio?: number; sigmaRice?: number; sigmaLn?: number; hr?: boolean; delaySec?: number } = {},
+) => {
+	const { od = 8, lnRatio = 0, sigmaRice = 14, sigmaLn = sigmaRice, hr = true, delaySec = 30 } = opts;
 	const playedSec = lengthSec / rate;
+	const sigma = sigmaRice * (1 - lnRatio) + sigmaLn * lnRatio;
+	const estNomodAcc = expectedManiaAcc(sigma, od, false);
+	const estHrAcc = expectedManiaAcc(sigma, od, true);
+	const lvlMult = lowLevelBoost(level);
+	const scoreMult = scoreFactor('accuracy', level, estNomodAcc);
 	const lenMult = accLengthFactor(playedSec);
 	const noteMult = accNotesFactor(level, notes);
-	const raw = lenMult * noteMult * 1000;
-	const perSec = playedSec > 0 ? accMapXp(raw) / (playedSec + delaySec) : 0;
-	return { playedSec, lenMult, noteMult, perSec };
+	const raw = lvlMult * scoreMult * noteMult * lenMult * 1000;
+	const xp = accMapXp(raw) * (hr ? 1.1 : 1);
+	const perSec = playedSec > 0 ? xp / (playedSec + delaySec) : 0;
+	return { playedSec, lenMult, noteMult, scoreMult, estNomodAcc, estHrAcc, perSec };
 };
 
 export { modsKey, parseMods };
