@@ -1137,11 +1137,17 @@ export const invertSigma = (acc: number, od: number, hr = false): number => {
 	return (lo + hi) / 2;
 };
 
-const median = (xs: number[]): number | undefined => {
-	if (!xs.length) return undefined;
-	const s = [...xs].sort((a, b) => a - b);
-	const m = s.length >> 1;
-	return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+const weightedMedian = (samples: { value: number; at: number }[], maxCount = 25, decay = 0.85): number | undefined => {
+	if (!samples.length) return undefined;
+	const recent = [...samples].sort((a, b) => b.at - a.at).slice(0, maxCount);
+	const weighted = recent.map((s, i) => ({ value: s.value, w: decay ** i })).sort((a, b) => a.value - b.value);
+	const half = weighted.reduce((sum, x) => sum + x.w, 0) / 2;
+	let acc = 0;
+	for (const x of weighted) {
+		acc += x.w;
+		if (acc >= half) return x.value;
+	}
+	return weighted[weighted.length - 1]?.value;
 };
 
 export type AccSigmaFit = {
@@ -1153,14 +1159,14 @@ export type AccSigmaFit = {
 
 /**
  * Fit empirical hit-error sigma (ms) for rice and LN from recorded zero-strain 7K plays
- * (plays where Accuracy earned >= 80% of total XP).
+ * (plays where Accuracy earned >= 80% of total XP), exponentially weighted toward recent plays.
  */
 export const fitAccSigma = (
 	attempts: readonly Attempt[],
 	infoOf: (beatmapId: number) => { od: number; lnRatio: number } | undefined,
 ): AccSigmaFit => {
-	const rice: number[] = [];
-	const ln: number[] = [];
+	const rice: { value: number; at: number }[] = [];
+	const ln: { value: number; at: number }[] = [];
 	for (const a of attempts) {
 		if (a.failed || a.accuracy === undefined || a.accuracy <= 0.5) continue;
 		const tot = totalOf(a.gains);
@@ -1170,12 +1176,13 @@ export const fitAccSigma = (
 		if (!info) continue;
 		const hr = parseMods(a.mods).includes('HR');
 		const s = invertSigma(a.accuracy, info.od, hr);
-		if (info.lnRatio >= 0.3) ln.push(s);
-		else rice.push(s);
+		const sample = { value: s, at: a.startedAt };
+		if (info.lnRatio >= 0.3) ln.push(sample);
+		else rice.push(sample);
 	}
-	const sigmaRice = median(rice) ?? median(ln) ?? 14;
-	const sigmaLn = median(ln) ?? sigmaRice;
-	return { sigmaRice, sigmaLn, riceSamples: rice.length, lnSamples: ln.length };
+	const sigmaRice = weightedMedian(rice) ?? weightedMedian(ln) ?? 14;
+	const sigmaLn = weightedMedian(ln) ?? sigmaRice;
+	return { sigmaRice, sigmaLn, riceSamples: Math.min(25, rice.length), lnSamples: Math.min(25, ln.length) };
 };
 
 /**
