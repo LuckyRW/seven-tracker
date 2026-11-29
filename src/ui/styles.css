@@ -596,6 +596,7 @@ header {
 
 /* the add-on's own hover box (XP / s by skill) */
 .tip-host { position: relative; }
+.num.tip-host .tip { left: auto; right: 0; }
 .tip {
 	position: absolute; top: 100%; left: 0; margin-top: 4px; z-index: 1000;
 	pointer-events: none;
