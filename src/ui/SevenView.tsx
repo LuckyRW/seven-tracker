@@ -769,25 +769,35 @@ export default function SevenView({ character, version, onClose }: { character?:
 						</button>
 					</div>
 					<p className="hint seven-saved">
-						Heuristic from <code>factorXP</code> (assuming zero non-Accuracy strain): <b>Len×</b> peaks at <b>3.0×</b> at 5:00 played length, <b>Note×</b> peaks at <b>1.0×</b> at {Math.round(800 + Math.min(1, Math.max(0, (effectiveAccLevel - 20) / 80)) * 1000).toLocaleString()} notes (Lv {effectiveAccLevel}). Use <b>+HR</b> for free +10% Acc XP.
+						Heuristic from <code>factorXP</code> (zero non-Acc strain): <b>Len×</b> = 3.0× at 5:00, <b>Note×</b> = 1.0× at {Math.round(800 + Math.min(1, Math.max(0, (effectiveAccLevel - 20) / 80)) * 1000).toLocaleString()} notes (Lv {effectiveAccLevel}).
+						{' '}At Lv {effectiveAccLevel}: <b>0× floor {(70 + Math.min(1, Math.max(0, effectiveAccLevel / 75)) * 29.5).toFixed(2)}%</b> · aim for <b>≥ {(100 - (100 - (70 + Math.min(1, Math.max(0, effectiveAccLevel / 75)) * 29.5)) * 0.2).toFixed(2)}%</b> nomod (~{(99 - (100 - (70 + Math.min(1, Math.max(0, effectiveAccLevel / 75)) * 29.5)) * 0.2).toFixed(1)}% with +HR).
 					</p>
 					<div className="rows">
 						<div className="row seven-acc head">
 							<span className="num">#</span><span>Map</span><span>Rate</span><span className="num">Len</span><span className="num">Eff ★</span><span className="num">Notes</span><span className="num">Len×</span><span className="num">Note×</span><span className="num">Score/s</span>
 						</div>
-						{accRows.slice(0, 100).map((r, i) => (
-							<div className="row seven-acc" key={`${r.map.beatmapId}@${r.rate}`}>
-								<span className="num muted">{i + 1}</span>
-								<MapName map={r.map} rate={r.rate} />
-								<span className="chips"><span className="chip">x{r.rate}</span></span>
-								<span className="num">{formatTime(r.playedSec)}</span>
-								<span className="num muted">{r.effStars.toFixed(2)}★</span>
-								<span className="num">{r.map.notes.toLocaleString()}</span>
-								<span className="num">{r.lenMult.toFixed(2)}×</span>
-								<span className="num">{(r.noteMult * 100).toFixed(0)}%</span>
-								<span className="num strong">{r.perSec.toFixed(2)}</span>
-							</div>
-						))}
+						{accRows.slice(0, 100).map((r, i) => {
+							const seen = byKey.get(`${r.map.beatmapId}@${r.rate}`);
+							const accXps = seen?.skills.accuracy;
+							const accShare = seen && seen.perSecond > 0 && accXps !== undefined ? Math.round((accXps / seen.perSecond) * 100) : undefined;
+							return (
+								<div className="row seven-acc" key={`${r.map.beatmapId}@${r.rate}`}>
+									<span className="num muted">{i + 1}</span>
+									<MapName map={r.map} rate={r.rate} />
+									<span className="chips"><span className="chip">x{r.rate}</span></span>
+									<span className="num">{formatTime(r.playedSec)}</span>
+									<span className="num muted">{r.effStars.toFixed(2)}★</span>
+									<span className="num">{r.map.notes.toLocaleString()}</span>
+									<span className="num">{r.lenMult.toFixed(2)}×</span>
+									<span className="num">{(r.noteMult * 100).toFixed(0)}%</span>
+									<Tip className="num strong" text={seen ? `Measured: ${formatXp(accXps ?? 0)} Acc base XP/s (${accShare ?? 0}% of total)\nHeuristic: ${r.perSec.toFixed(2)}` : `Heuristic: ${r.perSec.toFixed(2)} (not played at x${r.rate} yet)`}>
+										<span style={{ color: accShare !== undefined ? (accShare >= 80 ? '#4ade80' : '#fbbf24') : undefined }}>
+											{accXps !== undefined ? formatXp(accXps) : r.perSec.toFixed(2)}
+										</span>
+									</Tip>
+								</div>
+							);
+						})}
 						{!accRows.length && <p className="empty">No 7K maps match Max ★ {accMaxStars}. Try raising Max ★ or enabling every rate in Testing.</p>}
 					</div>
 				</section>
