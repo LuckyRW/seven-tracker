@@ -414,6 +414,19 @@ export default function SevenView({ character, version, onClose }: { character?:
 		[attempts, byId],
 	);
 
+	const bestPureAcc = useMemo(() => {
+		let best: { map: Map7k; rate: number; effStars: number; share: number } | undefined;
+		for (const row of measured) {
+			const accXps = row.skills.accuracy ?? 0;
+			if (row.perSecond <= 0 || accXps / row.perSecond < 0.8) continue;
+			const effStars = row.map.difficulty * row.rate;
+			if (!best || effStars > best.effStars) {
+				best = { map: row.map, rate: row.rate, effStars, share: Math.round((accXps / row.perSecond) * 100) };
+			}
+		}
+		return best;
+	}, [measured]);
+
 	const accRows = useMemo(() => {
 		if (tab !== 'acc' || !maps.length) return [];
 		const q = accQuery.trim().toLowerCase();
@@ -789,8 +802,20 @@ export default function SevenView({ character, version, onClose }: { character?:
 					<p className="hint seven-saved">
 						Fitted from {sigmaFit.riceSamples + sigmaFit.lnSamples} zero-strain plays:{' '}
 						<b>σ = {sigmaFit.sigmaRice.toFixed(1)} ms</b> (rice: {sigmaFit.riceSamples}, LN: {sigmaFit.sigmaLn.toFixed(1)} ms / {sigmaFit.lnSamples}) ·
-						{' '}Lv {effectiveAccLevel} <b>0× floor {(70 + Math.min(1, Math.max(0, effectiveAccLevel / 75)) * 29.5).toFixed(2)}%</b> ·
-						{' '}ranked by predicted <b>+HR Acc Base XP/s</b>.
+						{' '}Lv {effectiveAccLevel} <b>0× floor {(70 + Math.min(1, Math.max(0, effectiveAccLevel / 75)) * 29.5).toFixed(2)}%</b>
+						{bestPureAcc && (
+							<>
+								{' '}· Highest ≥80% Acc:{' '}
+								<button
+									className="link"
+									style={{ padding: 0, background: 'none', border: 'none', color: '#4ade80', cursor: 'pointer', font: 'inherit', textDecoration: 'underline' }}
+									title={`Click to set Max ★ to ${bestPureAcc.effStars.toFixed(2)}★ (${bestPureAcc.map.title} [${bestPureAcc.map.version}] x${bestPureAcc.rate}, ${bestPureAcc.share}% Acc)`}
+									onClick={() => setAccMaxStars(Math.round(bestPureAcc.effStars * 100) / 100)}
+								>
+									<b>{bestPureAcc.effStars.toFixed(2)}★</b> ({bestPureAcc.map.title} x{bestPureAcc.rate})
+								</button>
+							</>
+						)}
 					</p>
 					<div className="rows">
 						<div className="row seven-acc head">
