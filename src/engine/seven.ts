@@ -1137,7 +1137,7 @@ export const invertSigma = (acc: number, od: number, hr = false): number => {
 	return (lo + hi) / 2;
 };
 
-const weightedMedian = (samples: { value: number; at: number }[], maxCount = 25, decay = 0.85): number | undefined => {
+const weightedMedian = (samples: { value: number; at: number }[], maxCount = 2, decay = 0.85): number | undefined => {
 	if (!samples.length) return undefined;
 	const recent = [...samples].sort((a, b) => b.at - a.at).slice(0, maxCount);
 	const weighted = recent.map((s, i) => ({ value: s.value, w: decay ** i })).sort((a, b) => a.value - b.value);
@@ -1182,7 +1182,7 @@ export const fitAccSigma = (
 	}
 	const sigmaRice = weightedMedian(rice) ?? weightedMedian(ln) ?? 14;
 	const sigmaLn = weightedMedian(ln) ?? sigmaRice;
-	return { sigmaRice, sigmaLn, riceSamples: Math.min(25, rice.length), lnSamples: Math.min(25, ln.length) };
+	return { sigmaRice, sigmaLn, riceSamples: Math.min(2, rice.length), lnSamples: Math.min(2, ln.length) };
 };
 
 /**
