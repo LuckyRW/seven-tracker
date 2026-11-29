@@ -85,16 +85,16 @@ export function NumberField({ value, onChange, min, max, integer, ...rest }: {
  * the add-on rather than left to the browser's title tooltip, which the game does not always show.
  */
 export function Tip({ text, children, className }: { text?: string; children: ReactNode; className?: string }) {
-	const [at, setAt] = useState<{ x: number; y: number }>();
+	const [open, setOpen] = useState(false);
 	return (
 		<span
-			className={className}
-			onMouseEnter={e => { const r = e.currentTarget.getBoundingClientRect(); setAt({ x: r.left, y: r.bottom }); }}
-			onMouseLeave={() => setAt(undefined)}
+			className={className ? `${className} tip-host` : 'tip-host'}
+			onMouseEnter={() => setOpen(true)}
+			onMouseLeave={() => setOpen(false)}
 		>
 			{children}
-			{text && at && (
-				<span className="tip" role="tooltip" style={{ left: Math.max(8, Math.min(at.x, window.innerWidth - 280)), top: Math.min(at.y + 4, window.innerHeight - 160) }}>
+			{text && open && (
+				<span className="tip" role="tooltip">
 					{text}
 				</span>
 			)}
