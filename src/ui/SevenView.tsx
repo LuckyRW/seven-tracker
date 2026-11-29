@@ -409,9 +409,47 @@ export default function SevenView({ character, version, onClose }: { character?:
 	const [accCount, setAccCount] = useState(25);
 	const effectiveAccLevel = accLevel ?? progress?.xpLevels?.accuracy ?? 69;
 
+	// Lazily read exact OverallDifficulty from stored `.osu` charts when Acc farm opens
+	const [odMap, setOdMap] = useState<Record<number, number>>({});
+	useEffect(() => {
+		if (tab !== 'acc' || !maps.length) return;
+		let cancelled = false;
+		const missing = maps.filter(m => odMap[m.beatmapId] === undefined);
+		if (!missing.length) return;
+		const bySet = new Map<number, number[]>();
+		for (const m of missing) {
+			const list = bySet.get(m.setId) ?? [];
+			list.push(m.beatmapId);
+			bySet.set(m.setId, list);
+		}
+		void (async () => {
+			const found: Record<number, number> = {};
+			for (const [setId, ids] of bySet) {
+				if (cancelled) return;
+				try {
+					const charts = await beatmapStore.charts(setId);
+					for (const id of ids) {
+						const text = charts[id];
+						const m = text && /^OverallDifficulty\s*:\s*([0-9.]+)/m.exec(text);
+						if (m) found[id] = Number(m[1]);
+					}
+				} catch { /* ignore unreadable set */ }
+			}
+			if (!cancelled && Object.keys(found).length) {
+				setOdMap(prev => ({ ...prev, ...found }));
+			}
+		})();
+		return () => { cancelled = true; };
+	}, [tab, maps]);
+
+	const odOf = (m: Map7k) => odMap[m.beatmapId] ?? m.od;
+
 	const sigmaFit = useMemo(
-		() => fitAccSigma(attempts, id => byId.get(id)),
-		[attempts, byId],
+		() => fitAccSigma(attempts, id => {
+			const m = byId.get(id);
+			return m ? { od: odOf(m), lnRatio: m.lnRatio } : undefined;
+		}),
+		[attempts, byId, odMap],
 	);
 
 	const bestPureAcc = useMemo(() => {
@@ -431,27 +469,29 @@ export default function SevenView({ character, version, onClose }: { character?:
 		if (tab !== 'acc' || !maps.length) return [];
 		const q = accQuery.trim().toLowerCase();
 		const out: {
-			map: Map7k; rate: number; effStars: number;
+			map: Map7k; rate: number; effStars: number; od: number;
 			playedSec: number; lenMult: number; noteMult: number; scoreMult: number;
 			estNomodAcc: number; estHrAcc: number; perSec: number;
 		}[] = [];
 		for (const map of maps) {
 			if (map.notes <= 0 || map.lengthSec <= 0) continue;
 			if (q && !`${map.artist} ${map.title} ${map.version}`.toLowerCase().includes(q)) continue;
+			const od = odOf(map);
 			let best: (typeof out)[number] | undefined;
 			for (const rate of rates) {
 				const effStars = map.difficulty * rate;
 				if (effStars > accMaxStars) continue;
 				const s = accFarmScore(map.lengthSec, map.notes, rate, effectiveAccLevel, {
-					od: map.od, lnRatio: map.lnRatio, sigmaRice: sigmaFit.sigmaRice, sigmaLn: sigmaFit.sigmaLn, hr: true,
+					od, lnRatio: map.lnRatio, sigmaRice: sigmaFit.sigmaRice, sigmaLn: sigmaFit.sigmaLn, hr: true,
 				});
-				if (s.perSec <= 0) continue;
-				if (!best || s.perSec > best.perSec) best = { map, rate, effStars, ...s };
+				if (!best || s.perSec > best.perSec || (s.perSec === best.perSec && s.lenMult * s.noteMult / (s.playedSec + 30) > best.lenMult * best.noteMult / (best.playedSec + 30))) {
+					best = { map, rate, effStars, od, ...s };
+				}
 			}
 			if (best) out.push(best);
 		}
-		return out.sort((a, b) => b.perSec - a.perSec);
-	}, [tab, maps, rates, accMaxStars, effectiveAccLevel, accQuery, sigmaFit]);
+		return out.sort((a, b) => b.perSec - a.perSec || b.estNomodAcc - a.estNomodAcc || (b.lenMult * b.noteMult / (b.playedSec + 30)) - (a.lenMult * a.noteMult / (a.playedSec + 30)));
+	}, [tab, maps, rates, accMaxStars, effectiveAccLevel, accQuery, sigmaFit, odMap]);
 
 	const saveAccPlaylist = async () => {
 		const top = accRows.slice(0, Math.max(1, Math.min(200, accCount)));
@@ -832,7 +872,7 @@ export default function SevenView({ character, version, onClose }: { character?:
 									<span className="chips"><span className="chip">x{r.rate}</span></span>
 									<span className="num">{formatTime(r.playedSec)}</span>
 									<span className="num muted">{r.effStars.toFixed(2)}★</span>
-									<span className="num muted">{r.map.od.toFixed(1)}</span>
+									<span className="num muted">{r.od.toFixed(1)}</span>
 									<Tip className="num" text={`Nomod xpScore acc: ${(r.estNomodAcc * 100).toFixed(2)}%\nScore mult: ${r.scoreMult.toFixed(2)}× · Len×: ${r.lenMult.toFixed(2)}× · Note×: ${(r.noteMult * 100).toFixed(0)}%`}>
 										{(r.estNomodAcc * 100).toFixed(2)}%
 									</Tip>
