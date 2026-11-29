@@ -14,10 +14,11 @@ import {
 	type Attempt, type Progress7k,
 	importScores, readChecked, clearChecked,
 	geneSaves, saveGenes, genesCounted, setGenesCounted, SKILLS_7K,
+	accFarmScore,
 } from '../engine/seven.js';
 import { formatTime, formatXp, NumberField, skillBreakdown, skillLabel, Tip } from './parts.js';
 
-type Map7k = { beatmapId: number; title: string; artist: string; version: string; difficulty: number; lengthSec: number };
+type Map7k = { beatmapId: number; title: string; artist: string; version: string; difficulty: number; lengthSec: number; notes: number };
 
 /** A map tested at a rate: its last pass, worth so much base XP a second. */
 type Measured = {
@@ -44,7 +45,7 @@ type Measured = {
 	estimated?: boolean;
 };
 
-type Tab = 'playlist' | 'maps' | 'recent' | 'testing' | 'genes';
+type Tab = 'playlist' | 'maps' | 'recent' | 'testing' | 'acc' | 'genes';
 
 const MAX_ENTRIES_DEFAULT = 200;
 const MAX_REPEAT = 100;
@@ -123,6 +124,7 @@ export default function SevenView({ character, version, onClose }: { character?:
 			.filter(({ version: v }) => v.mode === 3 && v.keys === 7)
 			.map(({ set, version: v }) => ({
 				beatmapId: v.id, title: set.title, artist: set.artist, version: v.version, difficulty: v.difficulty, lengthSec: v.total_length / 1000,
+				notes: (v.objects ?? 0) + (v.ln ?? 0),
 			}))))
 			.catch(() => setMaps([]));
 	}, []);
@@ -394,6 +396,44 @@ export default function SevenView({ character, version, onClose }: { character?:
 		}
 	};
 
+	const [accMaxStars, setAccMaxStars] = useState(3.5);
+	const [accLevel, setAccLevel] = useState<number>();
+	const [accQuery, setAccQuery] = useState('');
+	const [accCount, setAccCount] = useState(25);
+	const effectiveAccLevel = accLevel ?? progress?.xpLevels?.accuracy ?? 69;
+
+	const accRows = useMemo(() => {
+		if (tab !== 'acc' || !maps.length) return [];
+		const q = accQuery.trim().toLowerCase();
+		const out: { map: Map7k; rate: number; effStars: number; playedSec: number; lenMult: number; noteMult: number; perSec: number }[] = [];
+		for (const map of maps) {
+			if (map.notes <= 0 || map.lengthSec <= 0) continue;
+			if (q && !`${map.artist} ${map.title} ${map.version}`.toLowerCase().includes(q)) continue;
+			let best: (typeof out)[number] | undefined;
+			for (const rate of rates) {
+				const effStars = map.difficulty * rate;
+				if (effStars > accMaxStars) continue;
+				const s = accFarmScore(map.lengthSec, map.notes, rate, effectiveAccLevel);
+				if (s.perSec <= 0) continue;
+				if (!best || s.perSec > best.perSec) best = { map, rate, effStars, ...s };
+			}
+			if (best) out.push(best);
+		}
+		return out.sort((a, b) => b.perSec - a.perSec);
+	}, [tab, maps, rates, accMaxStars, effectiveAccLevel, accQuery]);
+
+	const saveAccPlaylist = async () => {
+		const top = accRows.slice(0, Math.max(1, Math.min(200, accCount)));
+		if (!top.length) return;
+		try {
+			const entries: PlaylistEntry[] = top.map(r => ({ beatmapId: r.map.beatmapId, rate: r.rate, mods: ['HR'] }));
+			const { created } = await replacePlaylist('7K Acc farm', entries);
+			setSaved(`${created ? 'Created' : 'Updated'} "7K Acc farm" with ${entries.length} maps (+HR). Reopen song select to see it.`);
+		} catch (e) {
+			setSaved(e instanceof Error ? e.message : String(e));
+		}
+	};
+
 	const listening = recorderStatus.sockets > 0;
 	const statusTitle = [
 		listening ? 'Recording your 7K plays as they finish.' : 'Not connected yet: it starts with your next play.',
@@ -417,6 +457,9 @@ export default function SevenView({ character, version, onClose }: { character?:
 					</button>
 					<button className={tab === 'testing' ? 'on' : ''} onClick={() => setTab('testing')}>
 						Testing
+					</button>
+					<button className={tab === 'acc' ? 'on' : ''} onClick={() => setTab('acc')}>
+						Acc farm
 					</button>
 					<button className={tab === 'genes' ? 'on' : ''} onClick={() => setTab('genes')}>
 						Genes {!genesOn && <span className="count">off</span>}
@@ -701,6 +744,51 @@ export default function SevenView({ character, version, onClose }: { character?:
 								Farm with tests
 							</button>
 						</div>
+					</div>
+				</section>
+			)}
+
+			{tab === 'acc' && (
+				<section className="maps">
+					<div className="maps-tools">
+						<input type="search" aria-label="Search acc farm maps" placeholder="Search title, artist, difficulty" value={accQuery} onChange={e => setAccQuery(e.target.value)} />
+						<label className="strain-filter" title="Max effective stars (difficulty × rate) to keep non-Accuracy skills at zero strain">
+							Max ★
+							<NumberField aria-label="Max effective stars" min={0.5} max={15} step={0.25} value={accMaxStars} onChange={setAccMaxStars} />
+						</label>
+						<label className="strain-filter" title="Current Accuracy XP level (controls note-count curve: 800 notes at Lv 0 -> 1,800 at Lv 100)">
+							Acc Lv
+							<NumberField aria-label="Accuracy XP level" min={0} max={150} integer value={effectiveAccLevel} onChange={setAccLevel} />
+						</label>
+						<label className="strain-filter" title="How many top maps to save to the +HR playlist">
+							Top
+							<NumberField aria-label="Top maps to save" min={1} max={200} integer value={accCount} onChange={setAccCount} />
+						</label>
+						<button className="primary" disabled={!accRows.length} onClick={() => void saveAccPlaylist()} title="Save the top maps here as a '7K Acc farm' playlist with +HR">
+							Save (+HR)
+						</button>
+					</div>
+					<p className="hint seven-saved">
+						Heuristic from <code>factorXP</code> (assuming zero non-Accuracy strain): <b>Len×</b> peaks at <b>3.0×</b> at 5:00 played length, <b>Note×</b> peaks at <b>1.0×</b> at {Math.round(800 + Math.min(1, Math.max(0, (effectiveAccLevel - 20) / 80)) * 1000).toLocaleString()} notes (Lv {effectiveAccLevel}). Use <b>+HR</b> for free +10% Acc XP.
+					</p>
+					<div className="rows">
+						<div className="row seven-acc head">
+							<span className="num">#</span><span>Map</span><span>Rate</span><span className="num">Len</span><span className="num">Eff ★</span><span className="num">Notes</span><span className="num">Len×</span><span className="num">Note×</span><span className="num">Score/s</span>
+						</div>
+						{accRows.slice(0, 100).map((r, i) => (
+							<div className="row seven-acc" key={`${r.map.beatmapId}@${r.rate}`}>
+								<span className="num muted">{i + 1}</span>
+								<MapName map={r.map} rate={r.rate} />
+								<span className="chips"><span className="chip">x{r.rate}</span></span>
+								<span className="num">{formatTime(r.playedSec)}</span>
+								<span className="num muted">{r.effStars.toFixed(2)}★</span>
+								<span className="num">{r.map.notes.toLocaleString()}</span>
+								<span className="num">{r.lenMult.toFixed(2)}×</span>
+								<span className="num">{(r.noteMult * 100).toFixed(0)}%</span>
+								<span className="num strong">{r.perSec.toFixed(2)}</span>
+							</div>
+						))}
+						{!accRows.length && <p className="empty">No 7K maps match Max ★ {accMaxStars}. Try raising Max ★ or enabling every rate in Testing.</p>}
 					</div>
 				</section>
 			)}

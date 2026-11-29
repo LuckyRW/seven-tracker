@@ -1079,4 +1079,40 @@ export const screenState = (t: MapTests | undefined, rate: number, c: ScreenCont
 export const screenRates = (rates: readonly number[]): number[] =>
 	rates.length <= 5 ? [...rates] : rates.filter((rate, i) => i % 3 === 0 || i === rates.length - 1 || rate === 1);
 
+// ---- Accuracy farm heuristic (from 4K bots/character.ts factorXP) ----
+
+const NOTES_CB = cubic_bezier(0.62, 0.16, 0.5, 0.83);
+const LENGTH_CB = cubic_bezier(0.2, 0, 0.75, 0);
+const XP_CB = cubic_bezier(0.96, -1.09, 0.27, 1.02);
+
+/** `xpFactorForLength`: 1x at <= 2:00, 3x at >= 5:00. */
+export const accLengthFactor = (playedSec: number): number => {
+	const ms = playedSec * 1000;
+	const t = Math.min(1, Math.max(0, (ms - 120_000) / 180_000));
+	return 1 + LENGTH_CB(t) * 2;
+};
+
+/** `highDensityBasedNotesFactor`: 0x..1x note-count multiplier for Accuracy. */
+export const accNotesFactor = (level: number, notes: number): number => {
+	const lo = tr(level, [0, 70], [0, 400]);
+	const hi = tr(level, [20, 100], [800, 1800]);
+	return NOTES_CB(norm(notes, [lo, hi]));
+};
+
+/** `mapXP`: non-linear boost over raw XP in [0, 1000]. */
+export const accMapXp = (raw: number): number => raw + XP_CB(norm(raw, [0, 1000])) * raw;
+
+/**
+ * Closed-form Accuracy farm score for a `(map, rate)` assuming zero non-Accuracy strain (`pureness = 1`).
+ * Ranks maps by `mapXP(lenFactor * notesFactor * 1000) / (playedSec + delaySec)`.
+ */
+export const accFarmScore = (lengthSec: number, notes: number, rate: number, level: number, delaySec = 30) => {
+	const playedSec = lengthSec / rate;
+	const lenMult = accLengthFactor(playedSec);
+	const noteMult = accNotesFactor(level, notes);
+	const raw = lenMult * noteMult * 1000;
+	const perSec = playedSec > 0 ? accMapXp(raw) / (playedSec + delaySec) : 0;
+	return { playedSec, lenMult, noteMult, perSec };
+};
+
 export { modsKey, parseMods };
