@@ -405,6 +405,7 @@ export default function SevenView({ character, version, onClose }: { character?:
 
 	const [accMaxStars, setAccMaxStars] = useState(1.8);
 	const [accLevel, setAccLevel] = useState<number>();
+	const [accSigma, setAccSigma] = useState<number>();
 	const [accQuery, setAccQuery] = useState('');
 	const [accCount, setAccCount] = useState(25);
 	const effectiveAccLevel = accLevel ?? progress?.xpLevels?.accuracy ?? 69;
@@ -451,6 +452,8 @@ export default function SevenView({ character, version, onClose }: { character?:
 		}),
 		[attempts, byId, odMap],
 	);
+	const effectiveSigmaRice = accSigma ?? sigmaFit.sigmaRice;
+	const effectiveSigmaLn = accSigma ?? sigmaFit.sigmaLn;
 
 	const bestPureAcc = useMemo(() => {
 		let best: { map: Map7k; rate: number; effStars: number; share: number } | undefined;
@@ -482,7 +485,7 @@ export default function SevenView({ character, version, onClose }: { character?:
 				const effStars = map.difficulty * rate;
 				if (effStars > accMaxStars) continue;
 				const s = accFarmScore(map.lengthSec, map.notes, rate, effectiveAccLevel, {
-					od, lnRatio: map.lnRatio, sigmaRice: sigmaFit.sigmaRice, sigmaLn: sigmaFit.sigmaLn, hr: true,
+					od, lnRatio: map.lnRatio, sigmaRice: effectiveSigmaRice, sigmaLn: effectiveSigmaLn, hr: true,
 				});
 				if (!best || s.perSec > best.perSec || (s.perSec === best.perSec && s.lenMult * s.noteMult / (s.playedSec + 30) > best.lenMult * best.noteMult / (best.playedSec + 30))) {
 					best = { map, rate, effStars, od, ...s };
@@ -491,7 +494,7 @@ export default function SevenView({ character, version, onClose }: { character?:
 			if (best) out.push(best);
 		}
 		return out.sort((a, b) => b.perSec - a.perSec || b.estNomodAcc - a.estNomodAcc || (b.lenMult * b.noteMult / (b.playedSec + 30)) - (a.lenMult * a.noteMult / (a.playedSec + 30)));
-	}, [tab, maps, rates, accMaxStars, effectiveAccLevel, accQuery, sigmaFit, odMap]);
+	}, [tab, maps, rates, accMaxStars, effectiveAccLevel, accQuery, effectiveSigmaRice, effectiveSigmaLn, odMap]);
 
 	const saveAccPlaylist = async () => {
 		const top = accRows.slice(0, Math.max(1, Math.min(200, accCount)));
@@ -831,6 +834,11 @@ export default function SevenView({ character, version, onClose }: { character?:
 							Acc Lv
 							<NumberField aria-label="Accuracy XP level" min={0} max={150} integer value={effectiveAccLevel} onChange={setAccLevel} />
 						</label>
+						<label className="strain-filter" title={`Hit-error std dev σ in ms (UR / 10). Auto-fitted: ${sigmaFit.sigmaRice.toFixed(1)} ms`}>
+							σ (ms)
+							<NumberField aria-label="Std dev sigma in ms" min={1} max={100} step={0.1} value={Number(effectiveSigmaRice.toFixed(1))} onChange={setAccSigma} />
+						</label>
+						{accSigma !== undefined && <button onClick={() => setAccSigma(undefined)} title="Reset σ back to auto-fitted value">Auto</button>}
 						<label className="strain-filter" title="How many top maps to save to the +HR playlist">
 							Top
 							<NumberField aria-label="Top maps to save" min={1} max={200} integer value={accCount} onChange={setAccCount} />
