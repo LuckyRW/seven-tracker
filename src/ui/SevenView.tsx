@@ -406,6 +406,7 @@ export default function SevenView({ character, version, onClose }: { character?:
 	const [accMaxStars, setAccMaxStars] = useState(1.8);
 	const [accLevel, setAccLevel] = useState<number>();
 	const [accSigma, setAccSigma] = useState<number>();
+	const [accHr, setAccHr] = useState(true);
 	const [accQuery, setAccQuery] = useState('');
 	const [accCount, setAccCount] = useState(25);
 	const effectiveAccLevel = accLevel ?? progress?.xpLevels?.accuracy ?? 69;
@@ -485,7 +486,7 @@ export default function SevenView({ character, version, onClose }: { character?:
 				const effStars = map.difficulty * rate;
 				if (effStars > accMaxStars) continue;
 				const s = accFarmScore(map.lengthSec, map.notes, rate, effectiveAccLevel, {
-					od, lnRatio: map.lnRatio, sigmaRice: effectiveSigmaRice, sigmaLn: effectiveSigmaLn, hr: true,
+					od, lnRatio: map.lnRatio, sigmaRice: effectiveSigmaRice, sigmaLn: effectiveSigmaLn, hr: accHr,
 				});
 				if (!best || s.perSec > best.perSec || (s.perSec === best.perSec && s.lenMult * s.noteMult / (s.playedSec + 30) > best.lenMult * best.noteMult / (best.playedSec + 30))) {
 					best = { map, rate, effStars, od, ...s };
@@ -494,15 +495,15 @@ export default function SevenView({ character, version, onClose }: { character?:
 			if (best) out.push(best);
 		}
 		return out.sort((a, b) => b.perSec - a.perSec || b.estNomodAcc - a.estNomodAcc || (b.lenMult * b.noteMult / (b.playedSec + 30)) - (a.lenMult * a.noteMult / (a.playedSec + 30)));
-	}, [tab, maps, rates, accMaxStars, effectiveAccLevel, accQuery, effectiveSigmaRice, effectiveSigmaLn, odMap]);
+	}, [tab, maps, rates, accMaxStars, effectiveAccLevel, accQuery, effectiveSigmaRice, effectiveSigmaLn, accHr, odMap]);
 
 	const saveAccPlaylist = async () => {
 		const top = accRows.slice(0, Math.max(1, Math.min(200, accCount)));
 		if (!top.length) return;
 		try {
-			const entries: PlaylistEntry[] = top.map(r => ({ beatmapId: r.map.beatmapId, rate: r.rate, mods: ['HR'] }));
+			const entries: PlaylistEntry[] = top.map(r => ({ beatmapId: r.map.beatmapId, rate: r.rate, mods: accHr ? ['HR'] : [] }));
 			const { created } = await replacePlaylist('7K Acc farm', entries);
-			setSaved(`${created ? 'Created' : 'Updated'} "7K Acc farm" with ${entries.length} maps (+HR). Reopen song select to see it.`);
+			setSaved(`${created ? 'Created' : 'Updated'} "7K Acc farm" with ${entries.length} maps (${accHr ? '+HR' : 'nomod'}). Reopen song select to see it.`);
 		} catch (e) {
 			setSaved(e instanceof Error ? e.message : String(e));
 		}
@@ -843,8 +844,12 @@ export default function SevenView({ character, version, onClose }: { character?:
 							Top
 							<NumberField aria-label="Top maps to save" min={1} max={200} integer value={accCount} onChange={setAccCount} />
 						</label>
-						<button className="primary" disabled={!accRows.length} onClick={() => void saveAccPlaylist()} title="Save the top maps here as a '7K Acc farm' playlist with +HR">
-							Save (+HR)
+						<label className="strain-filter" title="Include +HR (+10% Accuracy XP) when predicting XP/s and saving the playlist">
+							<input type="checkbox" checked={accHr} onChange={e => setAccHr(e.target.checked)} />
+							+HR
+						</label>
+						<button className="primary" disabled={!accRows.length} onClick={() => void saveAccPlaylist()} title={`Save the top maps here as a '7K Acc farm' playlist (${accHr ? '+HR' : 'nomod'})`}>
+							Save {accHr ? '(+HR)' : '(nomod)'}
 						</button>
 					</div>
 					<p className="hint seven-saved">
