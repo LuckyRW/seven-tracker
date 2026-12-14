@@ -169,16 +169,21 @@ export default function SevenView({ character, characters, liveId, onSelectChara
 		void progress7k(charId).then(p => { if (!gone) setProgress(p); });
 		return () => { gone = true; };
 	}, [charId, version]);
+	const charSuffix = characters.length > 1 && character?.name ? ` (${character.name})` : '';
+	const defaultPickedName = `7K farm${charSuffix}`;
+	const defaultTestName = `7K tests${charSuffix}`;
 	// reload per-character UI settings when switching characters
 	useEffect(() => {
 		setMedals(medals7k(charId));
 		setFailRuleState(readFailRule(charId));
 		setPickedState(loadForChar(PICKED_KEY, charId, {}));
 		setOrderState(loadForChar<string[]>(ORDER_KEY, charId, []));
+		setPickedName(defaultPickedName);
+		setTestName(defaultTestName);
 		setAccLevel(undefined);
 		setAccSigma(undefined);
 		setSaved('');
-	}, [charId]);
+	}, [charId, defaultPickedName, defaultTestName]);
 	// plays the recorder missed, from the game's own scores: on opening, then every minute
 	useEffect(() => {
 		if (charId === undefined) return;
@@ -270,7 +275,7 @@ export default function SevenView({ character, characters, liveId, onSelectChara
 	// ---- your playlist ----
 	const [picked, setPickedState] = useState<Record<string, number>>(() => loadForChar(PICKED_KEY, charId, {}));
 	const [order, setOrderState] = useState<string[]>(() => loadForChar<string[]>(ORDER_KEY, charId, []));
-	const [pickedName, setPickedName] = useState('7K farm');
+	const [pickedName, setPickedName] = useState(defaultPickedName);
 	const setPicked = (next: Record<string, number>) => {
 		setPickedState(next);
 		keepForChar(PICKED_KEY, charId, next);
@@ -364,7 +369,7 @@ export default function SevenView({ character, characters, liveId, onSelectChara
 	const bestTen = bestRows.slice(0, 10);
 
 	// ---- testing ----
-	const [testName, setTestName] = useState('7K tests');
+	const [testName, setTestName] = useState(defaultTestName);
 	const [maxEntries, setMaxEntries] = useState(MAX_ENTRIES_DEFAULT);
 	/** mixed screening: a farm map after every `every` tests, the best `top` in turn */
 	const [mix, setMixState] = useState<{ every: number; top: number }>(() => load(MIX_KEY, { every: 10, top: 3 }));
@@ -539,10 +544,11 @@ export default function SevenView({ character, characters, liveId, onSelectChara
 	const saveAccPlaylist = async () => {
 		const top = accRows.slice(0, Math.max(1, Math.min(200, accCount)));
 		if (!top.length) return;
+		const accName = `7K Acc farm${charSuffix}`;
 		try {
 			const entries: PlaylistEntry[] = top.map(r => ({ beatmapId: r.map.beatmapId, rate: r.rate, mods: accHr ? ['HR'] : [] }));
-			const { created } = await replacePlaylist('7K Acc farm', entries);
-			setSaved(`${created ? 'Created' : 'Updated'} "7K Acc farm" with ${entries.length} maps (${accHr ? '+HR' : 'nomod'}). Reopen song select to see it.`);
+			const { created } = await replacePlaylist(accName, entries);
+			setSaved(`${created ? 'Created' : 'Updated'} "${accName}" with ${entries.length} maps (${accHr ? '+HR' : 'nomod'}). Reopen song select to see it.`);
 		} catch (e) {
 			setSaved(e instanceof Error ? e.message : String(e));
 		}
