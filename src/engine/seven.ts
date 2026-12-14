@@ -92,7 +92,7 @@ const xpLevelsOf = (attempt: Attempt, all: readonly Attempt[]): Record<string, n
 	if (best) return own(best);
 	// none near: today's XP levels, less the play levels gained since (within a day; upgrades bought
 	// since make it read a little low)
-	const now = latestProgress;
+	const now = latestProgress.get(attempt.characterId);
 	if (!now?.xpLevels || attempt.levelKind === 'upgrades' || Date.now() - attempt.startedAt > 24 * 3600_000) return undefined;
 	const estimate: Record<string, number> = {};
 	for (const [skill, xp] of Object.entries(now.xpLevels)) {
@@ -201,31 +201,54 @@ export type Progress7k = {
 };
 
 type Row = Record<string, number | string>;
-/** The 7K character the server last sent (`character` on the game's socket: on connecting, and
- *  whenever it changes), kept so the progress is known before the next one comes. */
+/** The 7K characters the server has sent (`character` on the game's socket: on connecting, and
+ *  whenever it changes), kept per characterId so switching characters never mixes their stats. */
 const SENT_KEY = 'seven-tracker:character';
-/** The character the server last sent in 7K: whose a 7K play is, whichever character the game has selected. */
-const sevenCharacterId = (): number | undefined => {
-	try { return (JSON.parse(localStorage.getItem(SENT_KEY) ?? 'null') as { id?: number } | null)?.id || undefined; } catch { return undefined; }
-};
+const SENT_MAP_KEY = 'seven-tracker:characters';
 type SentSkill = { level: number; xp: number; upgrades: number; overdrive: number; prestige: number; lifetimeXp?: number };
-type Sent = { id: number; skills: Record<string, SentSkill>; genetics?: unknown; at: number };
+export type SentCharacter = { id: number; name?: string; generation?: number; skills: Record<string, SentSkill>; genetics?: unknown; at: number };
+
+const readSentMap = (): Record<string, SentCharacter> => {
+	let map: Record<string, SentCharacter> = {};
+	try { map = JSON.parse(localStorage.getItem(SENT_MAP_KEY) ?? '{}') as Record<string, SentCharacter>; } catch { map = {}; }
+	// migrate the single-character cache from earlier versions
+	try {
+		const legacy = JSON.parse(localStorage.getItem(SENT_KEY) ?? 'null') as SentCharacter | null;
+		if (legacy?.id && !map[String(legacy.id)]) map[String(legacy.id)] = legacy;
+	} catch { /* none */ }
+	return map;
+};
+
+/** Every 7K character the server has sent over the socket. */
+export const sentCharacters = (): SentCharacter[] => Object.values(readSentMap());
+
+/** The character the server last sent in 7K: whose a 7K play is, whichever character the game has selected. */
+export const sevenCharacterId = (): number | undefined => {
+	try {
+		const last = JSON.parse(localStorage.getItem(SENT_KEY) ?? 'null') as { id?: number } | null;
+		if (last?.id) return last.id;
+	} catch { /* none */ }
+	const latest = sentCharacters().sort((a, b) => b.at - a.at)[0];
+	return latest?.id;
+};
 
 /** Keep a `character` message's character when it is in 7K. */
-export const noteCharacter = (dto: { id?: number; ruleset?: string; skills?: Record<string, SentSkill>; genetics?: unknown } | undefined): boolean => {
+export const noteCharacter = (dto: { id?: number; name?: string; generation?: number; ruleset?: string; skills?: Record<string, SentSkill>; genetics?: unknown } | undefined): boolean => {
 	if (!dto || dto.ruleset !== RULESET_7K || !dto.id || !dto.skills) return false;
-	try { localStorage.setItem(SENT_KEY, JSON.stringify({ id: dto.id, skills: dto.skills, genetics: dto.genetics, at: Date.now() } satisfies Sent)); } catch { return false; }
+	const entry: SentCharacter = { id: dto.id, name: dto.name, generation: dto.generation, skills: dto.skills, genetics: dto.genetics, at: Date.now() };
+	const map = readSentMap();
+	map[String(dto.id)] = entry;
+	try {
+		localStorage.setItem(SENT_MAP_KEY, JSON.stringify(map));
+		localStorage.setItem(SENT_KEY, JSON.stringify(entry));
+	} catch { return false; }
 	return true;
 };
 
-/** The sent character as the table's columns, when it is this character's. */
+/** The sent character as the table's columns, strictly for `characterId`. */
 const sentRow = (characterId: number): Row | undefined => {
-	let sent: Sent | undefined;
-	try { sent = JSON.parse(localStorage.getItem(SENT_KEY) ?? 'null') ?? undefined; } catch { return undefined; }
-	// the game's local id for a character can differ from the server's: the last one sent is still
-	// the character being played
+	const sent = readSentMap()[String(characterId)];
 	if (!sent) return undefined;
-	if (sent.id !== characterId) console.info(`[7K tracker] character ${characterId} read from the one the server sent (${sent.id})`);
 	const row: Row = { characterId, geneticsJson: sent.genetics ? JSON.stringify(sent.genetics) : '' };
 	for (const [skill, p] of Object.entries(sent.skills)) {
 		row[skill] = p.level; row[`${skill}XP`] = p.xp; row[`${skill}Upgrades`] = p.upgrades;
@@ -240,40 +263,47 @@ const API_BASE = (() => {
 	return 'https://api.oss.idle.rhythmgamers.net';
 })();
 const SERVER_FRESH_MS = 10_000;
-let served: { at: number; row: Row | undefined } | undefined;
+const servedByChar = new Map<number, { at: number; row: Row | undefined }>();
 
-/**
- * The character being played, in 7K, as the server has it: its id from the add-on API's `/me`, its
- * progress from the public `GET /v1/characters/:id?ruleset=mania7k` (level, XP, lifetime XP,
- * upgrades, overdrive and prestige per skill). Undefined offline, as a guest, or for a character
- * reborn into 4K only.
- */
-const serverRow = async (): Promise<Row | undefined> => {
-	if (served && Date.now() - served.at < SERVER_FRESH_MS) return served.row;
-	let row: Row | undefined;
+/** The signed-in character's 7K id from the add-on API's `/me`, when available. */
+export const serverCharacterId = async (): Promise<number | undefined> => {
 	try {
 		const api = (globalThis as { ossIdle?: { api?: { me?: (o?: { ruleset?: string }) => Promise<unknown> } } }).ossIdle?.api;
 		const me = await api?.me?.({ ruleset: RULESET_7K }) as { character_id?: number } | undefined;
 		const id = Number(me?.character_id);
-		if (id) {
-			const res = await fetch(`${API_BASE}/v1/characters/${id}?ruleset=${RULESET_7K}`);
-			const json = res.ok ? await res.json() as Row & { rulesetLock?: string } : undefined;
-			if (json && (!json.rulesetLock || json.rulesetLock === RULESET_7K)) {
-				// the server names a skill's level and XP `jacksLevel` / `jacksXp`; the tables, `jacks` / `jacksXP`
-				row = { characterId: id, geneticsJson: '' };
-				for (const [k, v] of Object.entries(json)) {
-					if (k.endsWith('Level') && k !== 'overallLevel') row[k.slice(0, -5)] = v;
-					else if (k.endsWith('Xp') && !k.endsWith('TotalXp') && !k.endsWith('LifetimeXp')) row[`${k.slice(0, -2)}XP`] = v;
-					else if (/(Upgrades|Overdrive|Prestige|LifetimeXp)$/.test(k)) row[k] = v;
-				}
-				// genes are not in that answer: the ones the socket last sent
-				const sent = sentRow(id);
-				if (sent?.geneticsJson) row.geneticsJson = sent.geneticsJson;
+		return id > 0 ? id : undefined;
+	} catch {
+		return undefined;
+	}
+};
+
+/**
+ * A character's 7K progress as the server has it, from the public `GET /v1/characters/:id?ruleset=mania7k`
+ * (level, XP, lifetime XP, upgrades, overdrive and prestige per skill). Undefined for local guest
+ * characters (`characterId <= 0`), offline, or for a character reborn into 4K only.
+ */
+const serverRow = async (characterId: number): Promise<Row | undefined> => {
+	if (!(characterId > 0)) return undefined;
+	const cached = servedByChar.get(characterId);
+	if (cached && Date.now() - cached.at < SERVER_FRESH_MS) return cached.row;
+	let row: Row | undefined;
+	try {
+		const res = await fetch(`${API_BASE}/v1/characters/${characterId}?ruleset=${RULESET_7K}`);
+		const json = res.ok ? await res.json() as Row & { rulesetLock?: string } : undefined;
+		if (json && (!json.rulesetLock || json.rulesetLock === RULESET_7K)) {
+			// the server names a skill's level and XP `jacksLevel` / `jacksXp`; the tables, `jacks` / `jacksXP`
+			row = { characterId, geneticsJson: '' };
+			for (const [k, v] of Object.entries(json)) {
+				if (k.endsWith('Level') && k !== 'overallLevel') row[k.slice(0, -5)] = v;
+				else if (k.endsWith('Xp') && !k.endsWith('TotalXp') && !k.endsWith('LifetimeXp')) row[`${k.slice(0, -2)}XP`] = v;
+				else if (/(Upgrades|Overdrive|Prestige|LifetimeXp)$/.test(k)) row[k] = v;
 			}
+			// genes are not in that answer: the ones the socket last sent for this character
+			const sent = sentRow(characterId);
+			if (sent?.geneticsJson) row.geneticsJson = sent.geneticsJson;
 		}
-		else console.warn('[7K tracker] the add-on API gave no character id for 7K', me);
-	} catch (err) { console.warn('[7K tracker] 7K progress not read from the API:', err); }
-	served = { at: Date.now(), row };
+	} catch (err) { console.warn(`[7K tracker] 7K progress not read from the API for character ${characterId}:`, err); }
+	servedByChar.set(characterId, { at: Date.now(), row });
 	return row;
 };
 
@@ -283,11 +313,11 @@ const serverRow = async (): Promise<Row | undefined> => {
  * then it is read by whichever key the table has, or as its only row.
  */
 const progressRow = async (characterId: number): Promise<Row | undefined> => {
-	// the server's own answer first: the character being played, asked of the public API
-	const served = await serverRow();
+	// the server's own answer first for account characters (positive ids)
+	const served = await serverRow(characterId);
 	if (served) return served;
 	// an account character's 7K progress is never written to the table (only a guest's is): what
-	// the server last sent over the socket comes next
+	// the server last sent over the socket for this character comes next
 	const sent = sentRow(characterId);
 	if (sent) return sent;
 	const byKey = (key: string) => gameDb.first<Row>(`SELECT * FROM character_mania7k WHERE ${key} = ?`, [characterId]);
@@ -303,9 +333,8 @@ const progressRow = async (characterId: number): Promise<Row | undefined> => {
 	}
 };
 
-/** The character's 7K progress: its own table, `character_mania7k`. */
-/** The last 7K progress read: what a play whose start was missed is recorded with. */
-let latestProgress: Progress7k | undefined;
+/** The last 7K progress read per character: what a play whose start was missed is recorded with. */
+const latestProgress = new Map<number, Progress7k>();
 
 export const progress7k = async (characterId: number): Promise<Progress7k | undefined> => {
 	const row = await progressRow(characterId);
@@ -323,7 +352,7 @@ export const progress7k = async (characterId: number): Promise<Progress7k | unde
 		levelSum: Object.values(levels).reduce((a, b) => a + b, 0),
 		xpLevels: Object.fromEntries(SKILLS_7K.map(s => [s, num(s)])),
 	};
-	latestProgress = progress;
+	latestProgress.set(characterId, progress);
 	if (String(row.geneticsJson ?? '')) saveGenes(characterId, progress.genetics);
 	return progress;
 };
@@ -365,11 +394,21 @@ export type Attempt = {
 const STORE_KEY = 'oss-idle-sim:7k-attempts';
 const MAX_ATTEMPTS = 6000;
 
-/** A character's recorded plays, or every one when none are its: the ids the recorder and the panel read may differ. */
+/** Strictly this character's recorded plays (never another character's). */
 export const attemptsOf = (characterId: number): Attempt[] => {
-	const all = readAttempts();
-	const own = all.filter(a => a.characterId === characterId);
-	return withPlayLevels(withoutCopies(own.length ? own : all));
+	const own = readAttempts().filter(a => a.characterId === characterId);
+	return withPlayLevels(withoutCopies(own));
+};
+
+/** Every characterId that has recorded 7K plays, with its play count and latest play timestamp. */
+export const attemptCountsByCharacter = (): Map<number, { count: number; lastAt: number }> => {
+	const out = new Map<number, { count: number; lastAt: number }>();
+	for (const a of readAttempts()) {
+		const cur = out.get(a.characterId);
+		if (cur) { cur.count++; if (a.startedAt > cur.lastAt) cur.lastAt = a.startedAt; }
+		else out.set(a.characterId, { count: 1, lastAt: a.startedAt });
+	}
+	return out;
 };
 
 /** Imported scores that are a recorded play saved again (imported before it was recorded): dropped. */
@@ -455,10 +494,9 @@ export const importScores = async (characterId: number): Promise<number> => {
 		if (!sevenMaps.has(Number(r.beatmapId)) && !Object.keys(gains).some(k => ONLY_7K.has(k) && gains[k] > 0)) continue;
 		const rate = round2(Number(r.rate) || 1);
 		const at = Number(r.playedAt);
-		// the recorded play it is, if any: the latest of that map and rate started before it
-		const match = live
-			.filter(a => !used.has(a.token) && a.beatmapId === Number(r.beatmapId) && round2(a.rate) === rate && a.startedAt <= at + MATCH_AFTER && at - a.startedAt < 30 * 60_000)
-			.at(-1);
+		// the recorded play it is, if any: prefer one already recorded for this character, else the latest started before it
+		const candidates = live.filter(a => !used.has(a.token) && a.beatmapId === Number(r.beatmapId) && round2(a.rate) === rate && a.startedAt <= at + MATCH_AFTER && at - a.startedAt < 30 * 60_000);
+		const match = candidates.filter(a => a.characterId === characterId).at(-1) ?? candidates.at(-1);
 		if (match) {
 			used.add(match.token);
 			// a play kept for whichever character was selected when it ended: the score says whose it was
@@ -481,10 +519,27 @@ export const importScores = async (characterId: number): Promise<number> => {
 	return added + fixed;
 };
 
-/** The medals' multiplier: the same on every skill, so it changes no ranking; typed in by the player. */
+/** The character that owns legacy single-character localStorage keys (most recent recorded play or last sent 7K character). */
+export const legacyOwnerId = (): number | undefined => {
+	const latest = readAttempts().at(-1);
+	return latest?.characterId ?? sevenCharacterId();
+};
+
+/** The medals' multiplier: the same on every skill, so it changes no ranking; typed in per character. */
 export const MEDALS_KEY = 'oss-idle-sim:7k-medals';
-export const medals7k = (): number => {
-	try { return Number(localStorage.getItem(MEDALS_KEY)) || 1; } catch { return 1; }
+const medalsKeyFor = (characterId?: number) => (characterId !== undefined ? `${MEDALS_KEY}:${characterId}` : MEDALS_KEY);
+export const medals7k = (characterId?: number): number => {
+	try {
+		if (characterId !== undefined) {
+			const own = localStorage.getItem(medalsKeyFor(characterId));
+			if (own !== null) return Number(own) || 1;
+			if (legacyOwnerId() !== characterId) return 1;
+		}
+		return Number(localStorage.getItem(MEDALS_KEY)) || 1;
+	} catch { return 1; }
+};
+export const setMedals7k = (value: number, characterId?: number) => {
+	try { localStorage.setItem(medalsKeyFor(characterId), String(value)); } catch { /* not kept */ }
 };
 
 /** The warm-up bar at a 7K play's start: every start is noted, fails and unrecorded plays
@@ -562,14 +617,15 @@ export const recordPlays = (
 		const sevenFail = result.failed === true && state !== undefined && sevenMaps.has(state.beatmapId);
 		if (!sevenFail && !gains.some(g => ONLY_7K.has(g.skill))) return undefined;
 		const beatmapId = score?.beatmapId ?? state?.beatmapId;
-		const id = sevenCharacterId() ?? characterId() ?? lastId;
+		const scoredBy = Number((score as { characterId?: unknown } | undefined)?.characterId);
+		const id = (scoredBy > 0 || scoredBy < 0 ? scoredBy : undefined) ?? sevenCharacterId() ?? characterId() ?? lastId;
 		if (!beatmapId || id === undefined) { console.warn(`[7K tracker] 7K result ${token.slice(0, 6)} not recorded: ${beatmapId ? 'no character yet' : 'its map is unknown'}`); return undefined; }
 		console.info(`[7K tracker] recording a 7K play whose start was not seen: ${beatmapId}`);
 		return {
 			characterId: id, beatmapId, rate: round2(Number(score?.rate ?? state?.rate) || 1),
 			mods: score?.mods ? modsKey(score.mods) : state?.mods ?? '', startedAt: state?.at ?? Date.now(), fatigue: 0,
-			// the latest progress read: its play levels, multipliers and genes
-			progress: latestProgress,
+			// the latest progress read for this character: its play levels, multipliers and genes
+			progress: latestProgress.get(id),
 		};
 	};
 	let stopped = false;
@@ -628,12 +684,15 @@ export const recordPlays = (
 			if (scoredBy && scoredBy !== play.characterId) {
 				console.info(`[7K tracker] 7K play kept for character ${scoredBy}, not ${play.characterId}`);
 				play.characterId = scoredBy;
+				// progress read at start belonged to the other character: use this character's instead (or backfill after)
+				play.progress = latestProgress.get(scoredBy);
 			}
-			// the read at its start failed or has not come back: the last progress read instead, so its
+			// the read at its start failed or has not come back: the last progress read for this character instead, so its
 			// multipliers still come out of its XP
-			if (!play.progress && latestProgress) {
+			const charProgress = latestProgress.get(play.characterId);
+			if (!play.progress && charProgress) {
 				console.warn('[7K tracker] 7K progress missing at the play start: the last one read is used');
-				play.progress = latestProgress;
+				play.progress = charProgress;
 			}
 			recorderStatus.waiting = started.size - 1;
 			done.add(msg.token);
@@ -760,7 +819,7 @@ const baseWith = (attempt: Attempt, before: readonly Attempt[], ownOf: (skill: s
 	const block = mindblockFactor(recent);
 	const tired = fatigueXp(attempt.fatigue);
 	const mods = parseMods(attempt.mods);
-	const medals = medals7k();
+	const medals = medals7k(attempt.characterId);
 	const xpLevels = xpLevelsOf(attempt, before);
 	const genesOut = !genesCounted();
 	const genes = genesOut ? geneticsAt(attempt) : {};
@@ -785,7 +844,7 @@ export const baseOf = (attempt: Attempt, before: readonly Attempt[]): Record<str
 	// character's plays just before and just after it. When they disagree (a prestige or upgrade in
 	// between), the one that puts the play nearest this map's other passes at the rate; with none
 	// to compare, the one before. Today's only when no play has them.
-	const fallback = (skill: string) => latestProgress?.own[skill] || 1;
+	const fallback = (skill: string) => latestProgress.get(attempt.characterId)?.own[skill] || 1;
 	const pick = (side: -1 | 1) => (skill: string) => attempt.own[skill] || nearestOwn(attempt, before, skill, side) || nearestOwn(attempt, before, skill, side < 0 ? 1 : -1) || fallback(skill);
 	const early = pick(-1);
 	const late = pick(1);
@@ -850,10 +909,26 @@ export type FailRule = {
 };
 export const DEFAULT_FAIL_RULE: FailRule = { liftAfter: 5, resetAt: 0, minAccuracy: 95, reachMargin: 2, minXps: 0, topM: 10, skipSteps: 3 };
 const FAIL_RULE_KEY = 'seven-tracker:fail-rule';
-export const readFailRule = (): FailRule => {
-	try { return { ...DEFAULT_FAIL_RULE, ...JSON.parse(localStorage.getItem(FAIL_RULE_KEY) ?? '{}') as Partial<FailRule> }; } catch { return DEFAULT_FAIL_RULE; }
+const failRuleKeyFor = (characterId?: number) => (characterId !== undefined ? `${FAIL_RULE_KEY}:${characterId}` : FAIL_RULE_KEY);
+export const readFailRule = (characterId?: number): FailRule => {
+	try {
+		if (characterId !== undefined) {
+			const own = localStorage.getItem(failRuleKeyFor(characterId));
+			if (own !== null) return { ...DEFAULT_FAIL_RULE, ...JSON.parse(own) as Partial<FailRule> };
+			const legacy = localStorage.getItem(FAIL_RULE_KEY);
+			if (legacy !== null) {
+				const parsed = JSON.parse(legacy) as Partial<FailRule>;
+				// inherit screening thresholds from legacy settings, but keep resetAt only for the legacy owner
+				return { ...DEFAULT_FAIL_RULE, ...parsed, resetAt: legacyOwnerId() === characterId ? (parsed.resetAt ?? 0) : 0 };
+			}
+			return DEFAULT_FAIL_RULE;
+		}
+		return { ...DEFAULT_FAIL_RULE, ...JSON.parse(localStorage.getItem(FAIL_RULE_KEY) ?? '{}') as Partial<FailRule> };
+	} catch { return DEFAULT_FAIL_RULE; }
 };
-export const saveFailRule = (rule: FailRule) => { try { localStorage.setItem(FAIL_RULE_KEY, JSON.stringify(rule)); } catch { /* not kept */ } };
+export const saveFailRule = (rule: FailRule, characterId?: number) => {
+	try { localStorage.setItem(failRuleKeyFor(characterId), JSON.stringify(rule)); } catch { /* not kept */ }
+};
 /** Whether a fail still skips maps at level total `levelSum`. */
 export const failHolds = (a: Attempt, levelSum: number, rule: FailRule = DEFAULT_FAIL_RULE): boolean =>
 	a.failed && !(a.startedAt <= rule.resetAt) && levelSum - a.levelSum < Math.max(1, rule.liftAfter);
@@ -969,23 +1044,33 @@ export const topCutOf = (attempts: readonly Attempt[], lengthOf: (beatmapId: num
 
 // ---- maps checked off by hand ----
 
-/** Map and rate (`beatmapId@rate`), or a whole map (`beatmapId@*`), that screening skips: kept across restarts. */
+/** Map and rate (`beatmapId@rate`), or a whole map (`beatmapId@*`), that screening skips: kept per character across restarts. */
 const CHECKED_KEY = 'seven-tracker:checked';
-export const readChecked = (): Set<string> => {
-	try { return new Set(JSON.parse(localStorage.getItem(CHECKED_KEY) ?? '[]') as string[]); } catch { return new Set(); }
+const checkedKeyFor = (characterId?: number) => (characterId !== undefined ? `${CHECKED_KEY}:${characterId}` : CHECKED_KEY);
+export const readChecked = (characterId?: number): Set<string> => {
+	try {
+		if (characterId !== undefined) {
+			const own = localStorage.getItem(checkedKeyFor(characterId));
+			if (own !== null) return new Set(JSON.parse(own) as string[]);
+			if (legacyOwnerId() !== characterId) return new Set();
+		}
+		return new Set(JSON.parse(localStorage.getItem(CHECKED_KEY) ?? '[]') as string[]);
+	} catch { return new Set(); }
 };
-const writeChecked = (set: Set<string>) => { try { localStorage.setItem(CHECKED_KEY, JSON.stringify([...set])); } catch { /* not kept */ } };
+const writeChecked = (set: Set<string>, characterId?: number) => {
+	try { localStorage.setItem(checkedKeyFor(characterId), JSON.stringify([...set])); } catch { /* not kept */ }
+};
 export const checkedKey = (beatmapId: number, rate?: number) => `${beatmapId}@${rate === undefined ? '*' : round2(rate)}`;
 /** Check a map at a rate (or every rate) off, or back on. */
-export const toggleChecked = (beatmapId: number, rate?: number): boolean => {
-	const set = readChecked();
+export const toggleChecked = (beatmapId: number, rate?: number, characterId?: number): boolean => {
+	const set = readChecked(characterId);
 	const key = checkedKey(beatmapId, rate);
 	const on = !set.has(key);
 	if (on) set.add(key); else set.delete(key);
-	writeChecked(set);
+	writeChecked(set, characterId);
 	return on;
 };
-export const clearChecked = () => writeChecked(new Set());
+export const clearChecked = (characterId?: number) => writeChecked(new Set(), characterId);
 export const isChecked = (set: Set<string>, beatmapId: number, rate: number) => set.has(checkedKey(beatmapId)) || set.has(checkedKey(beatmapId, rate));
 
 /**

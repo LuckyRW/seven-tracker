@@ -8,9 +8,10 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { beatmapStore, gameCharacter, type CharacterRow } from '@oss-idle/addon-sdk';
+import { beatmapStore } from '@oss-idle/addon-sdk';
 import { modsKey, parseMods, type Mod } from '@oss-idle/shared/mods';
 import { allowedRate } from '@oss-idle/shared/rate';
+import type { CharacterChoice } from '../SevenAddon.js';
 import { attemptsOf, baseOf, readChecked, toggleChecked, topCutOf, failCeiling, reachOf, levelSumNow, readFailRule, progress7k, RULESET_7K, screenState, testsOf, totalOf, type ScreenState } from '../engine/seven.js';
 import { formatXp, skillBreakdown, skillLabel, Tip } from './parts.js';
 
@@ -20,7 +21,6 @@ const ruleset = (): string => {
 };
 
 const SELECTION_MS = 300;
-const CHARACTER_MS = 3000;
 
 const stored = <T,>(key: string, fallback: T): T => {
 	try {
@@ -71,7 +71,8 @@ const onScreen = (p: Pos, el: HTMLElement | null): Pos => {
 	return { left: Math.max(0, Math.min(window.innerWidth - w, p.left)), top: Math.max(0, Math.min(window.innerHeight - h, p.top)) };
 };
 
-export default function SevenBox({ version }: { version: number }) {
+export default function SevenBox({ character, version }: { character?: CharacterChoice; version: number }) {
+	const charId = character?.id;
 	const [pos, setPos] = useState<Pos | undefined>(readPos);
 	const boxRef = useRef<HTMLDivElement>(null);
 	const drag = useRef<{ dx: number; dy: number } | undefined>(undefined);
@@ -94,7 +95,6 @@ export default function SevenBox({ version }: { version: number }) {
 		setPos(kept);
 		try { localStorage.setItem(POS_KEY, JSON.stringify(kept)); } catch { /* not kept */ }
 	};
-	const [character, setCharacter] = useState<CharacterRow>();
 	const [picked, setPicked] = useState<Picked>();
 	const [play, setPlay] = useState<Shown | null>();
 	const [status, setStatus] = useState<ScreenState>();
@@ -115,19 +115,6 @@ export default function SevenBox({ version }: { version: number }) {
 	}, []);
 
 	useEffect(() => {
-		let gone = false;
-		const tick = async () => {
-			try {
-				const row = await gameCharacter.live();
-				if (!gone && row) setCharacter(old => (old?.id === row.id ? old : row));
-			} catch { /* the database is not open yet */ }
-		};
-		void tick();
-		const timer = setInterval(() => void tick(), CHARACTER_MS);
-		return () => { gone = true; clearInterval(timer); };
-	}, []);
-
-	useEffect(() => {
 		const timer = setInterval(() => {
 			const now = ruleset() === RULESET_7K ? selection(speed) : undefined;
 			setPicked(old => (old?.beatmapId === now?.beatmapId && old?.rate === now?.rate && old?.mods === now?.mods ? old : now));
@@ -136,16 +123,16 @@ export default function SevenBox({ version }: { version: number }) {
 	}, [speed]);
 
 	useEffect(() => {
-		if (!character || !picked) { setPlay(undefined); return; }
+		if (charId === undefined || !picked) { setPlay(undefined); return; }
 		const length = lengths.get(picked.beatmapId);
 		if (!length) { setPlay(undefined); return; }
 		let gone = false;
-		void progress7k(Number(character.id)).then(progress => {
+		void progress7k(charId).then(progress => {
 			if (gone) return;
 			setSpeed(progress?.speedUpgrades ?? 0);
-			const all = attemptsOf(Number(character.id)).sort((a, b) => a.startedAt - b.startedAt);
+			const all = attemptsOf(charId).sort((a, b) => a.startedAt - b.startedAt);
 			const levelSum = levelSumNow(all, progress);
-			const rule = readFailRule();
+			const rule = readFailRule(charId);
 			const tests = testsOf(all, levelSum, rule).get(`${picked.beatmapId}|${picked.mods}`);
 			const own = stars.get(picked.beatmapId);
 			// the same screening rules as the Testing tab
@@ -156,22 +143,22 @@ export default function SevenBox({ version }: { version: number }) {
 			};
 			const topCut = rule.topM > 0 ? topCutOf(all, id => lengths.get(id), rule.topM) : undefined;
 			const maxRate = allowedRate(1.5, progress?.speedUpgrades ?? 0);
-			setStatus(screenState(tests, picked.rate, { beatmapId: picked.beatmapId, checked: readChecked(), topCut, maxRate, levelSum, rule, stars: own ?? 0, ceiling: failCeiling(all, levelSum, id => stars.get(id), rule), xpsAt, reach: reachOf(all, id => stars.get(id), rule.reachMargin ?? 2) }));
+			setStatus(screenState(tests, picked.rate, { beatmapId: picked.beatmapId, checked: readChecked(charId), topCut, maxRate, levelSum, rule, stars: own ?? 0, ceiling: failCeiling(all, levelSum, id => stars.get(id), rule), xpsAt, reach: reachOf(all, id => stars.get(id), rule.reachMargin ?? 2) }));
 			const last = tests?.byRate.get(picked.rate)?.filter(a => !a.failed).at(-1);
 			setPlay(last ? { playedAt: last.startedAt, base: baseOf(last, all), seconds: length / last.rate, levels: last.levels, since: levelSum - last.levelSum, playLevels: last.levelKind !== 'upgrades' && last.levelKind !== undefined } : null);
 		});
 		return () => { gone = true; };
-	}, [pickedKey, character?.id, lengths, stars, version, checks]);
+	}, [pickedKey, charId, lengths, stars, version, checks]);
 
 	if (!picked || play === undefined) return null;
 	const label = `x${picked.rate}${picked.mods ? ` +${picked.mods.replace(/,/g, '')}` : ''}`;
 	const skills = play ? Object.entries(play.base).filter(([, xp]) => xp > 0).sort((a, b) => b[1] - a[1]) : [];
 	const total = skills.reduce((sum, [, xp]) => sum + xp, 0);
 	// checking a map off, at this rate or every rate, takes it out of screening
-	const checkedSet = readChecked();
+	const checkedSet = readChecked(charId);
 	const rateOff = checkedSet.has(`${picked.beatmapId}@${picked.rate}`);
 	const mapOff = checkedSet.has(`${picked.beatmapId}@*`);
-	const flip = (rate?: number) => { toggleChecked(picked.beatmapId, rate); setChecks(n => n + 1); };
+	const flip = (rate?: number) => { toggleChecked(picked.beatmapId, rate, charId); setChecks(n => n + 1); };
 	const checkBtn = { cursor: 'pointer', background: '#2b2b3a', color: '#ddd', border: 'none', borderRadius: 3, padding: '1px 6px', fontSize: 10, marginRight: 4 } as const;
 
 	return (
@@ -181,7 +168,7 @@ export default function SevenBox({ version }: { version: number }) {
 			onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
 			onDoubleClick={() => { setPos(undefined); try { localStorage.removeItem(POS_KEY); } catch { /* not kept */ } }}
 		>
-			<div className="last-play__head">7K · Last play at {label}</div>
+			<div className="last-play__head">7K{character?.name ? ` · ${character.name}` : ''} · {label}</div>
 			<div style={{ margin: '3px 0' }} onPointerDown={e => e.stopPropagation()}>
 				<button style={{ ...checkBtn, background: rateOff ? '#166534' : checkBtn.background }} title={rateOff ? 'Put this rate back into screening' : 'Done with this map at this rate: screening skips it'} onClick={() => flip(picked.rate)}>{rateOff ? `✓ x${picked.rate} checked off` : `Check off x${picked.rate}`}</button>
 				<button style={{ ...checkBtn, background: mapOff ? '#166534' : checkBtn.background }} title={mapOff ? 'Put this map back into screening' : 'Done with this map at every rate: screening skips it'} onClick={() => flip()}>{mapOff ? '✓ whole map checked off' : 'Check off whole map'}</button>

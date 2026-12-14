@@ -6,11 +6,12 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
-import { beatmapStore, type CharacterRow } from '@oss-idle/addon-sdk';
+import { beatmapStore } from '@oss-idle/addon-sdk';
 import { rateSteps } from '@oss-idle/shared/rate';
+import type { CharacterChoice } from '../SevenAddon.js';
 import { replacePlaylist, type PlaylistEntry } from '../engine/playlist.js';
 import {
-	attemptsOf, baseOf, failCeiling, levelSumNow, readFailRule, saveFailRule, type FailRule, MEDALS_KEY, medals7k, progress7k, readBars, recorderStatus, reachOf, ringOrder, screenState, testsOf, totalOf, type ScreenState,
+	attemptsOf, baseOf, failCeiling, legacyOwnerId, levelSumNow, readFailRule, saveFailRule, type FailRule, medals7k, setMedals7k, progress7k, readBars, recorderStatus, reachOf, ringOrder, screenState, testsOf, totalOf, type ScreenState,
 	type Attempt, type Progress7k,
 	importScores, readChecked, clearChecked,
 	geneSaves, saveGenes, genesCounted, setGenesCounted, SKILLS_7K,
@@ -68,7 +69,23 @@ const ALL_RATE_STEPS = 10;
 const load = <T,>(key: string, fallback: T): T => {
 	try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v) as T; } catch { return fallback; }
 };
+const loadForChar = <T,>(key: string, characterId: number | undefined, fallback: T): T => {
+	if (characterId === undefined) return fallback;
+	try {
+		const own = localStorage.getItem(`${key}:${characterId}`);
+		if (own !== null) return JSON.parse(own) as T;
+		if (legacyOwnerId() === characterId) {
+			const legacy = localStorage.getItem(key);
+			if (legacy !== null) return JSON.parse(legacy) as T;
+		}
+	} catch { /* fallback */ }
+	return fallback;
+};
 const keep = (key: string, value: unknown) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* not kept */ } };
+const keepForChar = (key: string, characterId: number | undefined, value: unknown) => {
+	if (characterId === undefined) return;
+	keep(`${key}:${characterId}`, value);
+};
 
 const rowKey = (row: { map: { beatmapId: number }; rate: number }) => `${row.map.beatmapId}@${row.rate}`;
 const signed = (n: number, digits = 1) => `${n > 0 ? '+' : ''}${n.toFixed(digits)}`;
@@ -103,17 +120,26 @@ function MapName({ map, rate }: { map: Map7k; rate: number }) {
 	);
 }
 
-export default function SevenView({ character, version, onClose }: { character?: CharacterRow; version: number; onClose: () => void }) {
+export default function SevenView({ character, characters, liveId, onSelectCharacter, version, onClose }: {
+	character?: CharacterChoice;
+	characters: readonly CharacterChoice[];
+	liveId?: number;
+	onSelectCharacter: (id: number) => void;
+	version: number;
+	onClose: () => void;
+}) {
+	const charId = character?.id;
 	const [tab, setTabState] = useState<Tab>(() => load<Tab>(TAB_KEY, 'playlist'));
 	const setTab = (t: Tab) => { setTabState(t); keep(TAB_KEY, t); };
 	const [maps, setMaps] = useState<Map7k[]>([]);
 	const [progress, setProgress] = useState<Progress7k>();
 	const [attempts, setAttempts] = useState<Attempt[]>([]);
-	const [medals, setMedals] = useState(medals7k());
+	const [medals, setMedals] = useState(() => medals7k(charId));
 	const [saved, setSaved] = useState('');
 	const [genesOn, setGenesOnState] = useState(genesCounted());
 	const setGenesOn = (on: boolean) => { setGenesCounted(on); setGenesOnState(on); };
 	const [geneVersion, setGeneVersion] = useState(0);
+	const [checkVersion, setCheckVersion] = useState(0);
 
 	// the recorder's status changes on its own: drawn again every few seconds
 	const [, setTick] = useState(0);
@@ -136,19 +162,32 @@ export default function SevenView({ character, version, onClose }: { character?:
 			.catch(() => setMaps([]));
 	}, []);
 	useEffect(() => {
-		if (!character) return;
-		void progress7k(Number(character.id)).then(setProgress);
-		setAttempts(attemptsOf(Number(character.id)));
-	}, [character?.id, version]);
+		if (charId === undefined) { setProgress(undefined); setAttempts([]); return; }
+		let gone = false;
+		setProgress(undefined);
+		setAttempts(attemptsOf(charId));
+		void progress7k(charId).then(p => { if (!gone) setProgress(p); });
+		return () => { gone = true; };
+	}, [charId, version]);
+	// reload per-character UI settings when switching characters
+	useEffect(() => {
+		setMedals(medals7k(charId));
+		setFailRuleState(readFailRule(charId));
+		setPickedState(loadForChar(PICKED_KEY, charId, {}));
+		setOrderState(loadForChar<string[]>(ORDER_KEY, charId, []));
+		setAccLevel(undefined);
+		setAccSigma(undefined);
+		setSaved('');
+	}, [charId]);
 	// plays the recorder missed, from the game's own scores: on opening, then every minute
 	useEffect(() => {
-		if (!character) return;
-		const id = Number(character.id);
-		const take = () => void importScores(id).then(n => { if (n) setAttempts(attemptsOf(id)); });
+		if (charId === undefined) return;
+		let gone = false;
+		const take = () => void importScores(charId).then(n => { if (!gone && n) setAttempts(attemptsOf(charId)); });
 		take();
 		const timer = setInterval(take, 60_000);
-		return () => clearInterval(timer);
-	}, [character?.id]);
+		return () => { gone = true; clearInterval(timer); };
+	}, [charId]);
 
 	const byId = useMemo(() => new Map(maps.map(m => [m.beatmapId, m])), [maps]);
 	// the rates the character's Speed has unlocked, or every rate there is
@@ -162,8 +201,8 @@ export default function SevenView({ character, version, onClose }: { character?:
 	// every unlocked rate, screened from x1 outwards: x1, a step slower, a step faster, two slower...
 	const rings = useMemo(() => ringOrder(rates), [rates]);
 	const levelNow = useMemo(() => levelSumNow(attempts, progress), [attempts, progress]);
-	const [failRule, setFailRuleState] = useState<FailRule>(readFailRule);
-	const setFailRule = (rule: FailRule) => { setFailRuleState(rule); saveFailRule(rule); };
+	const [failRule, setFailRuleState] = useState<FailRule>(() => readFailRule(charId));
+	const setFailRule = (rule: FailRule) => { setFailRuleState(rule); saveFailRule(rule, charId); };
 	const tests = useMemo(() => testsOf(attempts, levelNow, failRule), [attempts, levelNow, failRule]);
 	// a fail rules out every harder map and rate too, until a skill levels up
 	const ceiling = useMemo(() => failCeiling(attempts, levelNow, id => byId.get(id)?.difficulty, failRule), [attempts, levelNow, byId, failRule]);
@@ -171,7 +210,7 @@ export default function SevenView({ character, version, onClose }: { character?:
 	// nothing far harder than the hardest play passed yet (slowed into reach, a harder map still is)
 	const reach = useMemo(() => reachOf(attempts, id => byId.get(id)?.difficulty, failRule.reachMargin ?? 2), [attempts, byId, failRule.reachMargin]);
 	// maps checked off by hand (in the song select box): read again whenever the panel redraws
-	const checked = readChecked();
+	const checked = readChecked(charId);
 	const stateAt = (m: Map7k, rate: number): ScreenState => screenState(tests.get(`${m.beatmapId}|`), rate, {
 		levelSum: levelNow, rule: failRule, stars: m.difficulty, ceiling, reach, beatmapId: m.beatmapId, checked,
 		topCut: failRule.topM > 0 ? bestRows[failRule.topM - 1]?.perSecond : undefined, maxRate: rates[rates.length - 1],
@@ -223,23 +262,23 @@ export default function SevenView({ character, version, onClose }: { character?:
 		}
 		return rows.sort((a, b) => b.perSecond - a.perSecond);
 	// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [tests, byId, attempts, medals, progress, genesOn, geneVersion]);
+	}, [tests, byId, attempts, medals, progress, genesOn, geneVersion, charId]);
 	const byKey = useMemo(() => new Map(measured.map(r => [rowKey(r), r])), [measured]);
 	const ordered = useMemo(() => [...attempts].sort((a, b) => a.startedAt - b.startedAt), [attempts]);
 	const recent = useMemo(() => ordered.slice(-RECENT_SHOWN).reverse(), [ordered]);
 
 	// ---- your playlist ----
-	const [picked, setPickedState] = useState<Record<string, number>>(() => load(PICKED_KEY, {}));
-	const [order, setOrderState] = useState<string[]>(() => load<string[]>(ORDER_KEY, []));
+	const [picked, setPickedState] = useState<Record<string, number>>(() => loadForChar(PICKED_KEY, charId, {}));
+	const [order, setOrderState] = useState<string[]>(() => loadForChar<string[]>(ORDER_KEY, charId, []));
 	const [pickedName, setPickedName] = useState('7K farm');
 	const setPicked = (next: Record<string, number>) => {
 		setPickedState(next);
-		keep(PICKED_KEY, next);
+		keepForChar(PICKED_KEY, charId, next);
 		// the order follows what is picked: new ones at the end, removed ones gone
 		const kept = order.filter(k => next[k]);
 		for (const k of Object.keys(next)) if (!kept.includes(k)) kept.push(k);
 		setOrderState(kept);
-		keep(ORDER_KEY, kept);
+		keepForChar(ORDER_KEY, charId, kept);
 	};
 	const toggle = (key: string) => {
 		const next = { ...picked };
@@ -345,7 +384,7 @@ export default function SevenView({ character, version, onClose }: { character?:
 		}
 		return n;
 	// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [maps, rings, tests, ceiling, byKey, failRule, levelNow, reach]);
+	}, [maps, rings, tests, ceiling, byKey, failRule, levelNow, reach, charId, checkVersion]);
 	/** What Screening has left to play, in its order: ring by ring, hardest map first. */
 	const screenEntries = (x1Only = false) => {
 		const ordered = [...maps].sort((a, b) => b.difficulty - a.difficulty);
@@ -520,6 +559,22 @@ export default function SevenView({ character, version, onClose }: { character?:
 		<>
 			<header>
 				<h1>7K tracker</h1>
+				{characters.length > 0 && (
+					<span className="character" title={character && liveId === character.id ? 'Active 7K character' : 'Viewing another character (switch back to follow live plays)'}>
+						<span className="dot" style={{ background: character && liveId === character.id ? '#5fd38d' : '#fbbf24' }} />
+						<select
+							aria-label="Character"
+							value={charId ?? ''}
+							onChange={e => onSelectCharacter(Number(e.target.value))}
+						>
+							{characters.map(c => (
+								<option key={c.id} value={c.id}>
+									{c.name}{c.generation ? ` (Gen ${c.generation})` : ''}{c.local ? ' · Guest' : ''}{c.id === liveId ? ' · Live' : ''}{c.plays ? ` (${c.plays})` : ''}
+								</option>
+							))}
+						</select>
+					</span>
+				)}
 				<nav className="seg" aria-label="View">
 					<button className={tab === 'playlist' ? 'on' : ''} onClick={() => setTab('playlist')}>
 						Playlist {!!rotation.length && <span className="count">{rotation.length}</span>}
@@ -738,7 +793,7 @@ export default function SevenView({ character, version, onClose }: { character?:
 							<label className="strain-filter" title="Your medals' XP multiplier, from the Character screen: the same on every skill, so it changes no ranking, only the numbers">
 								Medals ×
 								<NumberField aria-label="Medal multiplier" min={1} max={100} value={medals}
-									onChange={v => { setMedals(v); try { localStorage.setItem(MEDALS_KEY, String(v)); } catch { /* not kept */ } }} />
+									onChange={v => { setMedals(v); setMedals7k(v, charId); }} />
 							</label>
 						</div>
 						<p className="why" title="Slower rates stay open only while going slower raised XP/s; faster rates open one step at a time while you keep passing">
@@ -755,7 +810,7 @@ export default function SevenView({ character, version, onClose }: { character?:
 							</label>
 							<span className="hint">{holding ? `${holding} fail${holding === 1 ? '' : 's'} skipping maps now` : 'no fails skipping maps'}</span>
 							<span className="hint" title="Checked off in the song select box: screening skips them">{checked.size} checked off</span>
-							<button disabled={!checked.size} onClick={() => { if (window.confirm(`Put all ${checked.size} checked-off maps back into screening?`)) { clearChecked(); setSaved('Check-offs cleared.'); } }}>Clear check-offs</button>
+							<button disabled={!checked.size} onClick={() => { if (window.confirm(`Put all ${checked.size} checked-off maps back into screening?`)) { clearChecked(charId); setCheckVersion(v => v + 1); setSaved('Check-offs cleared.'); } }}>Clear check-offs</button>
 							<button disabled={!holding} onClick={() => setFailRule({ ...failRule, resetAt: Date.now() })}
 								title="Stop every fail so far from skipping maps: they are tested again. Fails from now on skip as usual.">
 								Retest failed now

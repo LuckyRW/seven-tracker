@@ -238,6 +238,49 @@ check('the screening grid: every third, x1 and the fastest',
 	check('genes off divides them out', near(on / off, 1.2), [on, off]);
 	check('a play with its own genes keeps them', near(m.geneticsAt({ ...play, genetics: { speed: 1.3 } }).speed, 1.3));
 }
+
+// multi-character isolation: attempts, sent progress, medals, fail rules and check-offs stay separate per character
+{
+	// attemptsOf never leaks another character's plays
+	store.set('oss-idle-sim:7k-attempts', JSON.stringify([
+		attempt({ token: 'c1-a', characterId: 101, startedAt: 1000 }),
+		attempt({ token: 'c2-a', characterId: 202, startedAt: 2000 }),
+	]));
+	check('character 101 sees only its own plays', m.attemptsOf(101).length === 1 && m.attemptsOf(101)[0].token === 'c1-a');
+	check('character 202 sees only its own plays', m.attemptsOf(202).length === 1 && m.attemptsOf(202)[0].token === 'c2-a');
+	check('character with no plays gets an empty list, not all plays', m.attemptsOf(303).length === 0);
+	const counts = m.attemptCountsByCharacter();
+	check('attemptCountsByCharacter tracks each character', counts.get(101)?.count === 1 && counts.get(202)?.count === 1 && !counts.has(303));
+
+	// noteCharacter + progress7k keep each character separately
+	m.noteCharacter({ id: 101, name: 'Alpha', ruleset: 'mania7k', skills: { speed: { level: 10, xp: 0, upgrades: 1, overdrive: 1, prestige: 0 } } });
+	m.noteCharacter({ id: 202, name: 'Beta', ruleset: 'mania7k', skills: { speed: { level: 40, xp: 0, upgrades: 5, overdrive: 1, prestige: 2 } } });
+	const p1 = await m.progress7k(101);
+	const p2 = await m.progress7k(202);
+	const p3 = await m.progress7k(303);
+	check('character 101 keeps its own progress after 202 is received', p1?.levels.speed === 10 && p1?.speedUpgrades === 1, JSON.stringify(p1));
+	check('character 202 has its own progress', p2?.levels.speed === 42 && p2?.speedUpgrades === 7, JSON.stringify(p2));
+	check('unknown character 303 does not inherit 202 progress', p3 === undefined, JSON.stringify(p3));
+
+	// medals are per-character and baseOf uses the attempt's character's medals
+	m.setMedals7k(2, 101);
+	m.setMedals7k(5, 202);
+	check('medals are stored per character', m.medals7k(101) === 2 && m.medals7k(202) === 5 && m.medals7k(303) === 1);
+	const b1 = m.baseOf(attempt({ characterId: 101, gains: { accuracy: 100 }, own: { accuracy: 1 } }), []);
+	const b2 = m.baseOf(attempt({ characterId: 202, gains: { accuracy: 100 }, own: { accuracy: 1 } }), []);
+	check('baseOf divides by the attempt character medals', near(b1.accuracy, 50) && near(b2.accuracy, 20), [b1.accuracy, b2.accuracy]);
+
+	// check-offs are per-character
+	m.toggleChecked(500, 1, 101);
+	check('check-off on 101 does not affect 202', m.readChecked(101).has('500@1') && !m.readChecked(202).has('500@1'));
+	m.clearChecked(101);
+	check('clearing 101 check-offs clears only 101', m.readChecked(101).size === 0);
+
+	// fail rules are per-character
+	m.saveFailRule({ ...m.DEFAULT_FAIL_RULE, liftAfter: 12, resetAt: 9999 }, 101);
+	m.saveFailRule({ ...m.DEFAULT_FAIL_RULE, liftAfter: 3, resetAt: 0 }, 202);
+	check('fail rules stay separate per character', m.readFailRule(101).liftAfter === 12 && m.readFailRule(202).liftAfter === 3 && m.readFailRule(202).resetAt === 0);
+}
 rmSync(dir, { recursive: true, force: true });
 console.log(`${pass} passed, ${fail} failed`);
 if (fail) process.exitCode = 1;
